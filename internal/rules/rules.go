@@ -47,6 +47,8 @@ type Usage struct {
 	Extra  time.Duration `json:"extra"`
 	// WindowEnd: конец разового продления, UTC.
 	WindowEnd time.Time `json:"window_end,omitzero"`
+	// Locked: родитель закрыл компьютер сам. Новый день это не отменяет.
+	Locked bool `json:"locked,omitempty"`
 }
 
 type State string
@@ -54,11 +56,12 @@ type State string
 const (
 	Allowed  State = "allowed"
 	Extended State = "extended"
-	Limit    State = "limit" // дневной лимит исчерпан
-	Hours    State = "hours" // запрещённое время
+	Limit    State = "limit"  // дневной лимит исчерпан
+	Hours    State = "hours"  // запрещённое время
+	Locked   State = "locked" // закрыл родитель
 )
 
-func (s State) Blocked() bool { return s == Limit || s == Hours || s == Banned }
+func (s State) Blocked() bool { return s == Limit || s == Hours || s == Banned || s == Locked }
 
 type Status struct {
 	State State
@@ -112,8 +115,12 @@ func (s Settings) nextOpen(t time.Time) time.Time {
 	return o
 }
 
-// Opens говорит, когда заблокированный компьютер откроется сам.
+// Opens говорит, когда заблокированный компьютер откроется сам. Нулевое время:
+// сам не откроется, его закрыл родитель.
 func (u *Usage) Opens(s Settings, now time.Time) time.Time {
+	if u.Locked {
+		return time.Time{}
+	}
 	t := now
 	if s.LimitMinutes > 0 && u.Active >= s.limit() {
 		t = s.nextReset(now)
@@ -142,7 +149,7 @@ func Warn(prev, left time.Duration) bool {
 // часа сброса или перевод часов обнуляли бы счётчик.
 func (u *Usage) Roll(s Settings, now time.Time) {
 	if key := s.day(now).Format(time.DateOnly); key > u.Day {
-		*u = Usage{Day: key}
+		*u = Usage{Day: key, Locked: u.Locked}
 	}
 }
 
@@ -154,6 +161,14 @@ func (u *Usage) Spend(s Settings, now time.Time, step time.Duration) {
 		u.Extra += step
 	case Allowed:
 		u.Active += step
+	}
+}
+
+// Lock закрывает компьютер, пока родитель его не откроет. Действующее продление
+// отменяется, а новое открывает компьютер на своё время.
+func (u *Usage) Lock(locked bool) {
+	if u.Locked = locked; locked {
+		u.WindowEnd = time.Time{}
 	}
 }
 
@@ -181,6 +196,9 @@ func (u *Usage) Status(s Settings, now time.Time) Status {
 	left := s.limit() - u.Active
 	if u.WindowEnd.After(now) {
 		end := u.WindowEnd.In(now.Location())
+		if u.Locked {
+			return Status{Extended, end.Sub(now)}
+		}
 		if !end.Before(s.nextReset(now)) {
 			left = s.limit()
 		}
@@ -191,6 +209,8 @@ func (u *Usage) Status(s Settings, now time.Time) Status {
 		return Status{Extended, rest}
 	}
 	switch {
+	case u.Locked:
+		return Status{State: Locked}
 	case !s.hoursOpen(now):
 		return Status{State: Hours}
 	case s.LimitMinutes > 0 && left <= 0:

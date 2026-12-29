@@ -112,6 +112,7 @@ type Device struct {
 
 type Command struct {
 	ID                    int64
+	Type                  string
 	Text, Error           string
 	CreatedAt, FinishedAt int64
 }
@@ -132,11 +133,11 @@ func OpenStore(path string) (*Store, error) {
 		return nil, err
 	}
 	// Колонки, которых не было в прежних версиях базы.
-	for _, c := range []string{"app", "time_grant"} {
+	for _, c := range [][3]string{{"commands", "app", "TEXT NOT NULL DEFAULT ''"}, {"commands", "time_grant", "TEXT NOT NULL DEFAULT ''"}, {"users", "locked", "INTEGER NOT NULL DEFAULT 0"}} {
 		var have int
-		err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('commands') WHERE name = ?`, c).Scan(&have)
+		err := db.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, c[0], c[1]).Scan(&have)
 		if err == nil && have == 0 {
-			_, err = db.Exec(`ALTER TABLE commands ADD COLUMN ` + c + ` TEXT NOT NULL DEFAULT ''`)
+			_, err = db.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN ` + c[1] + ` ` + c[2])
 		}
 		if err != nil {
 			db.Close()
@@ -343,9 +344,32 @@ func (s *Store) FinishCommand(deviceID string, r protocol.CommandResult) error {
 	return err
 }
 
+// keeps: команда ждёт компьютер сколько угодно. Закрытый родителем компьютер должен
+// оказаться закрытым, даже если его включат через неделю.
+func keeps(kind string) bool { return kind == protocol.CommandLock || kind == protocol.CommandUnlock }
+
+// PendingLocks: что ещё не выполнено, по SID. true означает «закрыть».
+func (s *Store) PendingLocks(deviceID string) (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT sid, type FROM commands WHERE device_id = ? AND finished_at = 0 AND type IN ('lock', 'unlock') ORDER BY id`, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var sid, kind string
+		if err := rows.Scan(&sid, &kind); err != nil {
+			return nil, err
+		}
+		out[sid] = kind == protocol.CommandLock
+	}
+	return out, rows.Err()
+}
+
 // PendingCommands не отдаёт устаревшие команды: вчерашнее сообщение только запутает.
+// Блокировки это не касается, см. keeps.
 func (s *Store) PendingCommands(deviceID string) ([]protocol.Command, error) {
-	rows, err := s.db.Query(`SELECT id, type, text, sid, minutes, app, time_grant FROM commands WHERE device_id = ? AND finished_at = 0 AND created_at > ? ORDER BY id LIMIT 20`,
+	rows, err := s.db.Query(`SELECT id, type, text, sid, minutes, app, time_grant FROM commands WHERE device_id = ? AND finished_at = 0 AND (created_at > ? OR type IN ('lock', 'unlock')) ORDER BY id LIMIT 20`,
 		deviceID, s.now().Add(-commandTTL).Unix())
 	if err != nil {
 		return nil, err
@@ -369,7 +393,7 @@ func (s *Store) PendingCommands(deviceID string) ([]protocol.Command, error) {
 }
 
 func (s *Store) RecentCommands(deviceID string) ([]Command, error) {
-	rows, err := s.db.Query(`SELECT id, text, error, created_at, finished_at FROM commands WHERE device_id = ? ORDER BY id DESC LIMIT 20`, deviceID)
+	rows, err := s.db.Query(`SELECT id, type, text, error, created_at, finished_at FROM commands WHERE device_id = ? ORDER BY id DESC LIMIT 20`, deviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -377,7 +401,7 @@ func (s *Store) RecentCommands(deviceID string) ([]Command, error) {
 	var out []Command
 	for rows.Next() {
 		var c Command
-		if err := rows.Scan(&c.ID, &c.Text, &c.Error, &c.CreatedAt, &c.FinishedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.Type, &c.Text, &c.Error, &c.CreatedAt, &c.FinishedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

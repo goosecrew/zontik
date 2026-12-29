@@ -68,3 +68,5 @@ select { font:inherit; color:inherit; min-width:0; width:100%; background:var(--
 /* Показываем только то поле, которое относится к выбранному варианту. */
 .grant:has(option[value=until]:checked) .minutes, .grant:has(option:checked:not([value=until])) .until,
 form:has(select[name=seen] option:checked:not([value=""])) .custom { display:none; }
+.lock { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; margin:16px 0; }
+.lock small { flex:1 1 200px; }

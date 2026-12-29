@@ -163,7 +163,7 @@ func (m *Manager) Update(now time.Time, list []session.Session) {
 		if view.Remaining != rules.Unlimited {
 			msg.Remaining = int64(view.Remaining / time.Second)
 		}
-		if view.State.Blocked() {
+		if view.State.Blocked() && !view.Opens.IsZero() {
 			msg.Opens = opensText(now, view.Opens)
 		}
 		for _, a := range view.Apps {

@@ -16,7 +16,7 @@ class State
     public string Kind = "", Opens = "";
     public int Remaining = -1; // секунды, -1: без ограничений
     public bool HasCode;
-    public bool Blocked { get { return Kind == "limit" || Kind == "hours"; } }
+    public bool Blocked { get { return Kind == "limit" || Kind == "hours" || Kind == "locked"; } }
 }
 
 // Toast: предупреждение в углу. Без звука и не забирает фокус у игры или текста.
@@ -286,7 +286,7 @@ class Desktop : ApplicationContext
 
     static string Describe(State s)
     {
-        if (s.Blocked) return "Время вышло";
+        if (s.Blocked) return s.Kind == "limit" ? "Время вышло" : "Компьютер закрыт";
         if (s.Remaining < 0) return "Время не ограничено";
         if (s.Remaining < 60) return "Осталось меньше минуты";
         int h = s.Remaining / 3600, m = s.Remaining % 3600 / 60;

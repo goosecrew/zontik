@@ -67,8 +67,8 @@ class LockForm : Form
     public void ShowState(State s)
     {
         if (card == null) return;
-        title.Text = s.Kind == "hours" ? "Сейчас компьютер закрыт" : "Время на сегодня вышло";
-        opens.Text = "Откроется " + s.Opens + ".";
+        title.Text = s.Kind == "locked" ? "Компьютер закрыли родители" : s.Kind == "hours" ? "Сейчас компьютер закрыт" : "Время на сегодня вышло";
+        opens.Text = s.Opens == "" ? "Откроется, когда они разрешат." : "Откроется " + s.Opens + ".";
         hint.Text = "Открытые программы не закрыты, всё останется на месте." +
             (s.HasCode ? "" : " Продлить время можно в веб-панели.");
         Code.Visible = s.HasCode;

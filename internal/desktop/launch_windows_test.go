@@ -183,6 +183,12 @@ func TestRealScreen(t *testing.T) {
 	if v, _ := k.View(me.SID, time.Now()); v.State != rules.Extended || v.Remaining < 29*time.Minute {
 		t.Errorf("после кода: %+v", v)
 	}
+	if err := k.Lock(1, me.SID, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "блокировка из панели", has("Компьютер закрыли родители"))
+	k.Lock(2, me.SID, false, time.Now())
+	eventually(t, "остались запрещённые часы", has("Сейчас компьютер закрыт"))
 	eventually(t, "данные о простое", func() bool {
 		m.mu.Lock()
 		defer m.mu.Unlock()

@@ -210,3 +210,60 @@ func TestCode(t *testing.T) {
 		t.Errorf("после отправки осталось %+v", left)
 	}
 }
+
+func TestLockFromPanel(t *testing.T) {
+	f := setup(t, 0)
+	s := session.Session{SID: petya, Name: "Петя"}
+	lock := func(id int64, on bool) {
+		t.Helper()
+		if err := f.Lock(id, petya, on, f.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(what string, want rules.State, locked bool) {
+		t.Helper()
+		if r := f.report(petya); r.State != want || r.Locked != locked {
+			t.Errorf("%s: %+v", what, r)
+		}
+	}
+	if err := f.Lock(1, parent, true, f.now); err == nil {
+		t.Error("закрыт компьютер того, кто не под контролем")
+	}
+	if err := f.Extend(2, petya, "", rules.Grant{Minutes: 60}, f.now); err != nil {
+		t.Fatal(err)
+	}
+	lock(3, true)
+	check("блокировка отменяет продление", rules.Locked, true)
+	f.run(time.Minute, s)
+	if r := f.report(petya); r.ActiveSeconds != 0 || r.ExtraSeconds != 0 {
+		t.Errorf("под блокировкой время идёт: %+v", r)
+	}
+	if v, _ := f.View(petya, f.now); !v.Opens.IsZero() {
+		t.Errorf("обещано открыться в %v", v.Opens)
+	}
+	f.Keeper.save(f.now)
+	f.reopen()
+	f.now = f.now.Add(48 * time.Hour)
+	check("перезагрузка и новый день", rules.Locked, true)
+
+	if err := f.Extend(4, petya, "", rules.Grant{Minutes: 30}, f.now); err != nil {
+		t.Fatal(err)
+	}
+	check("продление открывает на время", rules.Extended, true)
+	if r := f.report(petya); r.RemainingSeconds != 30*60 {
+		t.Errorf("остаток %d с", r.RemainingSeconds)
+	}
+	lock(3, true) // повторная доставка старой команды
+	check("повтор", rules.Extended, true)
+	f.now = f.now.Add(31 * time.Minute)
+	check("продление кончилось", rules.Locked, true)
+	lock(5, false)
+	check("открыт", rules.Allowed, false)
+
+	lock(6, true)
+	if err := f.SetRules([]protocol.UserRules{}, f.now); err != nil {
+		t.Fatal(err)
+	}
+	f.setLimit(0)
+	check("контроль выключали", rules.Allowed, false)
+}

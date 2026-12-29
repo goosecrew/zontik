@@ -22,7 +22,7 @@ const (
 type View struct {
 	State     rules.State
 	Remaining time.Duration
-	// Opens: когда заблокированный компьютер откроется сам.
+	// Opens: когда заблокированный компьютер откроется сам. Нулевое: неизвестно.
 	Opens   time.Time
 	HasCode bool
 	// Apps: все ограниченные программы.

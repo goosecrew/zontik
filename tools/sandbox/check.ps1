@@ -306,6 +306,26 @@ try {
         }
         foreach ($n in 'notepad', 'mspaint', 'systemsettings') { Get-Procs $n | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } }
 
+        # Кнопка в панели: закрыть, открыть, а код открывает только на время
+        function Set-Lock($on) { Send-Form "/devices/$device/users/$sid/lock" @{ locked = $on } | Out-Null }
+        Set-Lock '1'
+        Wait-Until 'панель закрыла компьютер' { Test-Locked } 20 | Out-Null
+        Start-Sleep 1
+        Save-Shot 'panel-lock'
+        Wait-Until 'панель видит, что закрыт' { (Get-User).Text.Contains('закрыт из панели') } 20 | Out-Null
+        Stop-Service Zontik; Start-Service Zontik
+        Wait-Until 'после перезапуска службы закрыт снова' { Test-Locked } 40 | Out-Null
+        Start-Sleep 2
+        foreach ($k in 0x32, 0x34, 0x36, 0x38, 0x31, 0x30, 0x0D) { [Probe]::Chord([byte[]]@($k)) | Out-Null }
+        Wait-Until 'код открыл закрытый из панели' { [Probe]::Input() -eq 'Default' } 15 | Out-Null
+        Wait-Until 'панель предупреждает, что закроется снова' { (Get-Page "/devices/$device").Contains('закроется снова') } 20 | Out-Null
+        Set-Lock '1'
+        Wait-Until 'повторное нажатие отменило продление' { Test-Locked } 20 | Out-Null
+        Set-Lock '0'
+        Wait-Until 'панель открыла компьютер' { [Probe]::Input() -eq 'Default' } 20 | Out-Null
+        Start-Sleep 2
+        Test-Step 'компьютер остался открытым' ([Probe]::Input() -eq 'Default') ([Probe]::Input())
+
         $now = Get-Date
         Set-Rules @{ managed = '1'; reset = '4'; from = $now.AddHours(2).ToString('HH:mm'); to = $now.AddHours(3).ToString('HH:mm') }
         Wait-Until 'экран закрыт' { Test-Locked } 40 | Out-Null

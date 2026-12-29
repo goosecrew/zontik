@@ -26,6 +26,10 @@
   </div>
   {{$sid := .SID}}
   {{if .Managed}}
+  <form id="l-{{.SID}}" data-live method="post" action="/devices/{{$id}}/users/{{.SID}}/lock" class="lock">
+    {{if .Locked}}<button name="locked" value="0">Открыть компьютер</button>{{else}}<button name="locked" value="1" class="danger">Закрыть компьютер</button>{{end}}
+    <small>{{if .LockPending}}{{if .Locked}}Закроется{{else}}Откроется{{end}}, как только компьютер выйдет на связь.{{else if and .Locked (eq .State "extended")}}Сейчас действует продление, потом компьютер закроется снова.{{else if .Locked}}Закрыт, пока вы не откроете. Кнопки ниже откроют его только на время.{{else}}Закроется примерно за 10 секунд, программы продолжат работать.{{end}}</small>
+  </form>
   <div class="inline extend">
     {{range $m := .ExtendChoices}}<form method="post" action="/devices/{{$id}}/users/{{$sid}}/extend"><button name="minutes" value="{{$m}}">+{{$m}} мин</button></form>{{end}}
     <form method="post" action="/devices/{{$id}}/users/{{.SID}}/extend" class="inline own"><input type="number" name="minutes" min="5" max="720" step="5" value="45" aria-label="Своё время, минут"><button class="quiet">Дать</button></form>

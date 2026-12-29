@@ -42,8 +42,8 @@ type user struct {
 
 type file struct {
 	Users map[string]*user `json:"users"`
-	// LastExtend: номер последнего продления. Команда может прийти дважды, а
-	// время добавить нужно один раз.
+	// LastExtend: номер последнего продления или блокировки. Команда может прийти
+	// дважды, а выполнить её нужно один раз.
 	LastExtend int64 `json:"last_extend"`
 
 	CodeHash  string    `json:"code_hash,omitempty"`
@@ -184,6 +184,7 @@ func (k *Keeper) SetRules(list []protocol.UserRules, now time.Time) error {
 	for sid, u := range k.data.Users {
 		if _, ok := next[sid]; !ok && u.Rules != nil {
 			u.Rules, u.AppRules, changed = nil, nil, true
+			u.Usage.Locked = false // иначе вернувшийся контроль неожиданно закрыл бы экран
 		}
 	}
 	for sid, r := range next {
@@ -226,6 +227,23 @@ func (k *Keeper) Extend(id int64, sid, app string, g rules.Grant, now time.Time)
 	return k.save(now)
 }
 
+// Lock закрывает или открывает компьютер по команде из панели.
+func (k *Keeper) Lock(id int64, sid string, locked bool, now time.Time) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if id <= k.data.LastExtend {
+		return nil
+	}
+	u := k.data.Users[sid]
+	if u == nil || u.Rules == nil {
+		return errors.New("для этого пользователя контроль не включён")
+	}
+	u.roll(now)
+	u.Usage.Lock(locked)
+	k.data.LastExtend = id
+	return k.save(now)
+}
+
 // Report описывает всех замеченных пользователей для сервера.
 func (k *Keeper) Report(now time.Time) []protocol.UserReport {
 	k.mu.Lock()
@@ -237,7 +255,7 @@ func (k *Keeper) Report(now time.Time) []protocol.UserReport {
 			u.roll(now)
 			r.Apps = u.appReports(now)
 			st := u.Usage.Status(*u.Rules, now)
-			r.State = st.State
+			r.State, r.Locked = st.State, u.Usage.Locked
 			r.ActiveSeconds = int64(u.Usage.Active / time.Second)
 			r.ExtraSeconds = int64(u.Usage.Extra / time.Second)
 			r.RemainingSeconds = -1

@@ -74,6 +74,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /devices/{id}/delete", s.admin(s.deleteDevice))
 	mux.HandleFunc("POST /devices/{id}/users/{sid}/settings", s.admin(s.saveSettings))
 	mux.HandleFunc("POST /devices/{id}/users/{sid}/extend", s.admin(s.extend))
+	mux.HandleFunc("POST /devices/{id}/users/{sid}/lock", s.admin(s.lock))
 	mux.HandleFunc("POST /devices/{id}/users/{sid}/apps", s.admin(s.saveApp))
 	mux.HandleFunc("POST /devices/{id}/users/{sid}/apps/delete", s.admin(s.deleteApp))
 	mux.HandleFunc("POST /devices/{id}/users/{sid}/apps/extend", s.admin(s.extendApp))
@@ -270,6 +271,9 @@ func (s *Server) devicePage(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = s.fillApps(d.ID, users)
 	}
+	if err == nil {
+		err = s.fillLocks(d.ID, users)
+	}
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -341,7 +345,7 @@ func (s *Server) status(c Command) string {
 		return "ошибка: " + c.Error
 	case c.FinishedAt != 0:
 		return "выполнено"
-	case s.store.now().Unix()-c.CreatedAt > int64(commandTTL.Seconds()):
+	case !keeps(c.Type) && s.store.now().Unix()-c.CreatedAt > int64(commandTTL.Seconds()):
 		return "не выполнено: компьютер был выключен"
 	default:
 		return "ждёт компьютера"

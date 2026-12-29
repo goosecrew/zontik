@@ -87,6 +87,12 @@ static class Program
         hours.Code.Result(false, "Неверный код. Осталось попыток: 3.");
         Save(hours, Path.Combine(dir, "hours-error.png"));
 
+        State shut = Sample("locked");
+        shut.Opens = "";
+        LockForm parents = new LockForm(new Rectangle(-32000, -32000, 1366, 768), true, false, delegate { });
+        parents.ShowState(shut);
+        Save(parents, Path.Combine(dir, "locked.png"));
+
         State none = Sample("limit");
         none.HasCode = false;
         LockForm nocode = new LockForm(new Rectangle(-32000, -32000, 1366, 768), true, false, delegate { });

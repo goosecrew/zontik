@@ -121,6 +121,8 @@ func (a *Agent) execute(commands []protocol.Command) []protocol.CommandResult {
 			} else {
 				err = a.Time.Extend(c.ID, c.SID, c.App, *c.Grant, time.Now())
 			}
+		case protocol.CommandLock, protocol.CommandUnlock:
+			err = a.Time.Lock(c.ID, c.SID, c.Type == protocol.CommandLock, time.Now())
 		default:
 			err = fmt.Errorf("агент %s не знает команду %q", a.Version, c.Type)
 		}

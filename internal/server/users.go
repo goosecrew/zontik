@@ -27,7 +27,10 @@ type User struct {
 	Present   bool
 	Managed   bool
 	rules.Settings
-	State                    rules.State
+	State rules.State
+	// Locked: компьютер закрыт из панели. LockPending: команда об этом ещё в пути,
+	// Locked тогда показывает, чего хочет родитель.
+	Locked, LockPending      bool
 	Active, Extra, Remaining int64 // секунды
 
 	// Заполняет fillApps. Current: программа на переднем плане, Seen: замеченные
@@ -37,10 +40,10 @@ type User struct {
 	Seen    []protocol.AppReport
 }
 
-const userColumns = `sid, name, present, managed, limit_minutes, from_minute, to_minute, reset_hour, state, active, extra, remaining`
+const userColumns = `sid, name, present, managed, limit_minutes, from_minute, to_minute, reset_hour, state, active, extra, remaining, locked`
 
 func scanUser(row interface{ Scan(...any) error }) (u User, err error) {
-	err = row.Scan(&u.SID, &u.Name, &u.Present, &u.Managed, &u.LimitMinutes, &u.From, &u.To, &u.ResetHour, &u.State, &u.Active, &u.Extra, &u.Remaining)
+	err = row.Scan(&u.SID, &u.Name, &u.Present, &u.Managed, &u.LimitMinutes, &u.From, &u.To, &u.ResetHour, &u.State, &u.Active, &u.Extra, &u.Remaining, &u.Locked)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = errNotFound
 	}
@@ -70,11 +73,11 @@ func (s *Store) User(deviceID, sid string) (User, error) {
 
 // SaveReport обновляет то, что сообщил агент. Настройки родителя он не меняет.
 func (s *Store) SaveReport(deviceID string, r protocol.UserReport) error {
-	_, err := s.db.Exec(`INSERT INTO users (device_id, sid, name, present, reset_hour, state, active, extra, remaining)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := s.db.Exec(`INSERT INTO users (device_id, sid, name, present, reset_hour, state, active, extra, remaining, locked)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(device_id, sid) DO UPDATE SET name = excluded.name, present = excluded.present, state = excluded.state,
-			active = excluded.active, extra = excluded.extra, remaining = excluded.remaining`,
-		deviceID, r.SID, r.Name, r.Present, defaultReset, r.State, r.ActiveSeconds, r.ExtraSeconds, r.RemainingSeconds)
+			active = excluded.active, extra = excluded.extra, remaining = excluded.remaining, locked = excluded.locked`,
+		deviceID, r.SID, r.Name, r.Present, defaultReset, r.State, r.ActiveSeconds, r.ExtraSeconds, r.RemainingSeconds, r.Locked)
 	return err
 }
 
@@ -134,6 +137,7 @@ var stateNames = map[rules.State]string{
 	rules.Extended: "действует продление",
 	rules.Limit:    "дневной лимит исчерпан",
 	rules.Hours:    "сейчас запрещённое время",
+	rules.Locked:   "закрыт из панели",
 }
 
 // --- действия родителя
@@ -238,6 +242,45 @@ func (s *Server) extend(w http.ResponseWriter, r *http.Request) {
 	}
 	s.event("веб", d.Name, label)
 	http.Redirect(w, r, "/devices/"+d.ID, http.StatusSeeOther)
+}
+
+// lock закрывает компьютер, пока родитель его не откроет.
+func (s *Server) lock(w http.ResponseWriter, r *http.Request) {
+	d, u, ok := s.findManaged(w, r)
+	if !ok {
+		return
+	}
+	c := protocol.Command{Type: protocol.CommandLock, Text: u.Name + ": закрыть компьютер", SID: u.SID}
+	switch r.FormValue("locked") {
+	case "1":
+	case "0":
+		c.Type, c.Text = protocol.CommandUnlock, u.Name+": открыть компьютер"
+	default:
+		http.Error(w, "непонятно, закрыть или открыть", http.StatusBadRequest)
+		return
+	}
+	if err := s.store.AddCommand(d.ID, c); err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.event("веб", d.Name, c.Text)
+	http.Redirect(w, r, "/devices/"+d.ID, http.StatusSeeOther)
+}
+
+// fillLocks учитывает команды, до которых компьютер ещё не дошёл: кнопка должна
+// показывать решение родителя сразу.
+func (s *Server) fillLocks(deviceID string, users []User) error {
+	pending, err := s.store.PendingLocks(deviceID)
+	if err != nil {
+		return err
+	}
+	for i := range users {
+		if locked, ok := pending[users[i].SID]; ok {
+			users[i].LockPending = locked != users[i].Locked
+			users[i].Locked = locked
+		}
+	}
+	return nil
 }
 
 // --- показ

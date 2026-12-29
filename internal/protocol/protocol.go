@@ -46,9 +46,11 @@ type UserReport struct {
 	// Present: сидит за компьютером прямо сейчас.
 	Present bool `json:"present"`
 	// Остальное заполнено, только если пользователь под контролем.
-	State         rules.State `json:"state,omitempty"`
-	ActiveSeconds int64       `json:"active_seconds,omitempty"`
-	ExtraSeconds  int64       `json:"extra_seconds,omitempty"`
+	State rules.State `json:"state,omitempty"`
+	// Locked: компьютер закрыт из панели. При продлении State этого не показывает.
+	Locked        bool  `json:"locked,omitempty"`
+	ActiveSeconds int64 `json:"active_seconds,omitempty"`
+	ExtraSeconds  int64 `json:"extra_seconds,omitempty"`
 	// RemainingSeconds: до блокировки, -1 означает «без ограничений».
 	RemainingSeconds int64 `json:"remaining_seconds,omitempty"`
 	// Apps: программы, которыми сегодня пользовались, и все ограниченные.
@@ -89,13 +91,15 @@ const (
 	CommandMessage   = "message"
 	CommandExtend    = "extend"
 	CommandExtendApp = "extend_app"
+	CommandLock      = "lock"
+	CommandUnlock    = "unlock"
 )
 
 type Command struct {
 	ID   int64  `json:"id"`
 	Type string `json:"type"`
 	Text string `json:"text,omitempty"`
-	// SID и Minutes: кому и на сколько продлить время.
+	// SID: чья учётная запись. Minutes: на сколько продлить время.
 	SID     string `json:"sid,omitempty"`
 	Minutes int    `json:"minutes,omitempty"`
 	// App и Grant: какой программе и сколько, для CommandExtendApp.

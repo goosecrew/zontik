@@ -13,7 +13,7 @@ import (
 const pollSeconds = 10
 
 func readBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(v); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(v); err != nil {
 		http.Error(w, "некорректный запрос", http.StatusBadRequest)
 		return false
 	}
@@ -63,7 +63,7 @@ func (s *Server) sync(w http.ResponseWriter, r *http.Request, d Device) {
 	if !readBody(w, r, &req) {
 		return
 	}
-	if !version.Valid(req.Version) || len(req.Blocked) > 100 {
+	if !version.Valid(req.Version) || len(req.Blocked) > 100 || len(req.Events) > 1000 {
 		http.Error(w, "некорректный запрос", http.StatusBadRequest)
 		return
 	}
@@ -87,12 +87,28 @@ func (s *Server) sync(w http.ResponseWriter, r *http.Request, d Device) {
 			return
 		}
 	}
+	if len(req.Events) > 0 {
+		if err := s.store.LogAgent(d, req.Events); err != nil {
+			s.fail(w, err)
+			return
+		}
+	}
+	codeHash, err := s.store.ChildCodeHash()
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	userRules, err := s.saveReports(d, req.Users)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	commands, err := s.store.PendingCommands(d.ID)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	resp := protocol.SyncResponse{PollSeconds: pollSeconds, Commands: commands}
+	resp := protocol.SyncResponse{PollSeconds: pollSeconds, Commands: commands, Rules: userRules, CodeHash: codeHash}
 	if rel, v, ok := s.releases.Latest(req.OS, req.Arch, req.Blocked); ok && version.Newer(v, req.Version) {
 		resp.Update = &rel
 	}

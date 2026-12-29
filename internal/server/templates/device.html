@@ -1,5 +1,113 @@
+{{define "limits"}}
+        <label class="check"><input type="checkbox" name="banned" value="1" {{if .Banned}}checked{{end}}> Запретить полностью</label>
+        <fieldset><legend>Лимит в день</legend>
+          <label><input type="number" name="hours" min="0" max="24" value="{{if .LimitMinutes}}{{.LimitHours}}{{end}}"> ч</label>
+          <label><input type="number" name="minutes" min="0" max="59" value="{{if .LimitMinutes}}{{.LimitRest}}{{end}}"> мин</label>
+          <small>Пусто: без лимита</small>
+        </fieldset>
+        <fieldset><legend>Разрешённые часы</legend>
+          <label>с <input type="time" name="from" value="{{if .HasHours}}{{.FromText}}{{end}}"></label>
+          <label>до <input type="time" name="to" value="{{if .HasHours}}{{.ToText}}{{end}}"></label>
+          <small>Пусто: в любое время</small>
+        </fieldset>{{end}}
 {{define "content"}}
 <h1>{{.Device.Name}}</h1>
+{{$id := .Device.ID}}{{$noApp := .NoApp}}
+{{range .Users}}
+<section class="card">
+  <h2>{{.Name}}</h2>
+  <div id="u-{{.SID}}" data-live>
+    {{if .Managed}}
+    <p class="big {{if .Blocked}}error{{end}}">{{if .Blocked}}{{.StateText}}{{else if eq .State ""}}{{.StateText}}{{else if lt .Remaining 0}}без ограничений{{else}}осталось {{span .Remaining}}{{end}}</p>
+    <p class="note">За сегодня {{span .Active}}{{if .LimitMinutes}} из {{span .LimitSeconds}}{{end}}{{if .Extra}}, по продлению {{span .Extra}}{{end}}{{if eq .State "extended"}} · действует продление{{end}}{{if .Present}} · сейчас за компьютером{{with .Current}}: {{.}}{{end}}{{end}}</p>
+    {{else}}
+    <p class="note">Контроль выключен{{if .Present}} · сейчас за компьютером{{end}}</p>
+    {{end}}
+  </div>
+  {{$sid := .SID}}
+  {{if .Managed}}
+  <div class="inline extend">
+    {{range $m := .ExtendChoices}}<form method="post" action="/devices/{{$id}}/users/{{$sid}}/extend"><button name="minutes" value="{{$m}}">+{{$m}} мин</button></form>{{end}}
+    <form method="post" action="/devices/{{$id}}/users/{{.SID}}/extend" class="inline own"><input type="number" name="minutes" min="5" max="720" step="5" value="45" aria-label="Своё время, минут"><button class="quiet">Дать</button></form>
+  </div>
+  {{end}}
+  {{if .Managed}}
+  <h3>Программы</h3>
+  {{range .Apps}}
+  <div class="app">
+    <div id="a-{{$sid}}-{{.ID}}" class="row-app" data-live><b>{{.Name}}</b> <span class="{{if .Closed}}error{{else}}note{{end}}">{{.StateText}}</span>{{if .Report.UsedSeconds}} <small>сегодня {{span .Report.UsedSeconds}}</small>{{end}}</div>
+    <details>
+      <summary>{{.RuleText}} · изменить или дать время</summary>
+      <form method="post" action="/devices/{{$id}}/users/{{$sid}}/apps/extend" class="inline grant">
+        <input type="hidden" name="path" value="{{.Path}}">
+        <select name="kind" aria-label="Как продлить"><option value="window">Дать подряд</option><option value="until">Открыть до часа</option>{{if .Capped}}<option value="limit">Прибавить к лимиту</option>{{end}}</select>
+        <label class="minutes"><input type="number" name="minutes" min="5" max="720" step="5" value="30"> мин</label>
+        <label class="until">до <input type="time" name="until"></label>
+        <button class="quiet">Дать</button>
+      </form>
+      <form method="post" action="/devices/{{$id}}/users/{{$sid}}/apps" class="stack">
+        <input type="hidden" name="path" value="{{.Path}}">
+        {{template "limits" .}}
+        <small class="path">{{.Path}}</small>
+        <button>Сохранить</button>
+      </form>
+      <form method="post" action="/devices/{{$id}}/users/{{$sid}}/apps/delete" data-confirm="Снять все ограничения с этой программы?">
+        <input type="hidden" name="path" value="{{.Path}}"><button class="danger">Убрать из списка</button>
+      </form>
+    </details>
+  </div>
+  {{else}}<p class="note">Ограничений пока нет, действует только общее время.</p>{{end}}
+  <details>
+    <summary>Ограничить программу</summary>
+    <form method="post" action="/devices/{{$id}}/users/{{$sid}}/apps" class="stack">
+      <label>Какую
+        <select name="seen">{{range .Seen}}<option value="{{.Path}}">{{.Name}}{{if .UsedSeconds}} (сегодня {{span .UsedSeconds}}){{end}}</option>{{end}}<option value="">Другую, укажу путь</option></select>
+      </label>
+      <label class="custom">Полный путь к программе
+        <input name="path" placeholder="C:\Games\game.exe" maxlength="1000">
+      </label>
+      {{template "limits" $noApp}}
+      <button>Добавить</button>
+    </form>
+  </details>
+  {{end}}
+  <details {{if not .Managed}}class="first"{{end}}>
+    <summary>Настройки</summary>
+    <form method="post" action="/devices/{{$id}}/users/{{.SID}}/settings" class="stack">
+      <label class="check"><input type="checkbox" name="managed" value="1" {{if .Managed}}checked{{end}}> Контролировать время</label>
+      <fieldset><legend>Лимит в день</legend>
+        <label><input type="number" name="hours" min="0" max="24" value="{{if .LimitMinutes}}{{.LimitHours}}{{end}}"> ч</label>
+        <label><input type="number" name="minutes" min="0" max="59" value="{{if .LimitMinutes}}{{.LimitRest}}{{end}}"> мин</label>
+        <small>Пусто: без лимита</small>
+      </fieldset>
+      <fieldset><legend>Разрешённые часы</legend>
+        <label>с <input type="time" name="from" value="{{if .HasHours}}{{.FromText}}{{end}}"></label>
+        <label>до <input type="time" name="to" value="{{if .HasHours}}{{.ToText}}{{end}}"></label>
+        <small>Пусто: в любое время</small>
+      </fieldset>
+      <fieldset><legend>Новый день начинается</legend>
+        <label>в <input type="number" name="reset" min="0" max="23" value="{{.ResetHour}}" required> ч</label>
+      </fieldset>
+      <button>Сохранить</button>
+    </form>
+  </details>
+</section>
+{{else}}
+<section class="card"><p class="note">Учётные записи появятся здесь, когда кто-нибудь войдёт в Windows на этом компьютере.</p></section>
+{{end}}
+<section class="card">
+  <h2>Сообщение на экран</h2>
+  <form method="post" action="/devices/{{.Device.ID}}/message" class="inline">
+    <input name="text" maxlength="500" placeholder="Пора ужинать" aria-label="Текст сообщения" required>
+    <button>Отправить</button>
+  </form>
+</section>
+<section class="card">
+  <h2>Команды</h2>
+  <ul id="commands" class="list" data-live>
+    {{range .Commands}}<li><span class="grow">{{.Text}}</span><small>{{status .}}</small></li>{{else}}<li><small>Пока ничего не отправляли.</small></li>{{end}}
+  </ul>
+</section>
 <section class="card" id="state" data-live>
   <dl>
     <dt>Состояние</dt><dd><span class="dot {{if online .Device}}on{{end}}"></span> {{if online .Device}}на связи{{else}}{{ago .Device.LastSeen}}{{end}}</dd>
@@ -8,17 +116,7 @@
     {{with .Device.Blocked}}<dt>Отменённые обновления</dt><dd class="error">{{.}}</dd>{{end}}
   </dl>
 </section>
-<section class="card">
-  <h2>Сообщение на экран</h2>
-  <form method="post" action="/devices/{{.Device.ID}}/message" class="inline">
-    <input name="text" maxlength="500" placeholder="Пора ужинать" aria-label="Текст сообщения" required>
-    <button>Отправить</button>
-  </form>
-  <ul id="commands" class="list" data-live>
-    {{range .Commands}}<li><span class="grow">{{.Text}}</span><small>{{status .}}</small></li>{{end}}
-  </ul>
-</section>
-<form method="post" action="/devices/{{.Device.ID}}/delete" data-confirm="Удалить компьютер из панели? Агент на нём потеряет связь с сервером.">
+<form method="post" action="/devices/{{.Device.ID}}/delete" data-confirm="Удалить компьютер из панели? Агент на нём потеряет связь с сервером, но последние правила продолжат действовать.">
   <button class="danger">Удалить компьютер</button>
 </form>
 {{end}}

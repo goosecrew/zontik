@@ -1,0 +1,212 @@
+package timekeeper
+
+import (
+	"log/slog"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/goosecrew/zontik/internal/protocol"
+	"github.com/goosecrew/zontik/internal/rules"
+	"github.com/goosecrew/zontik/internal/session"
+	"github.com/goosecrew/zontik/internal/testdir"
+)
+
+const petya, parent = "S-1-5-21-1", "S-1-5-21-2"
+
+var noon = time.Date(2026, 12, 29, 12, 0, 0, 0, time.Local)
+
+type fixture struct {
+	*Keeper
+	t    *testing.T
+	path string
+	now  time.Time
+}
+
+func setup(t *testing.T, limit int) *fixture {
+	f := &fixture{t: t, path: filepath.Join(testdir.New(t), "time.json"), now: noon}
+	f.reopen()
+	f.setLimit(limit)
+	return f
+}
+
+func (f *fixture) reopen() {
+	f.Keeper = Open(f.path, slog.New(slog.NewTextHandler(f.t.Output(), nil)))
+}
+
+func (f *fixture) setLimit(minutes int) {
+	f.t.Helper()
+	if err := f.SetRules([]protocol.UserRules{{SID: petya, Settings: rules.Settings{LimitMinutes: minutes, ResetHour: 4}}}, f.now); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// run прокручивает время посекундно, как настоящий цикл.
+func (f *fixture) run(d time.Duration, sessions ...session.Session) {
+	for end := f.now.Add(d); f.now.Before(end); {
+		f.now = f.now.Add(time.Second)
+		f.Tick(f.now, sessions)
+	}
+}
+
+func (f *fixture) report(sid string) protocol.UserReport {
+	f.t.Helper()
+	for _, r := range f.Report(f.now) {
+		if r.SID == sid {
+			return r
+		}
+	}
+	f.t.Fatalf("нет отчёта по %s", sid)
+	return protocol.UserReport{}
+}
+
+func TestCountsOnlyPresentManagedUser(t *testing.T) {
+	f := setup(t, 60)
+	child := session.Session{SID: petya, Name: "Петя"}
+	f.Tick(f.now, nil)
+	f.run(10*time.Minute, child, child) // два сеанса время не удваивают
+	f.run(10*time.Minute, session.Session{SID: petya, Name: "Петя", Locked: true})
+	f.run(10*time.Minute, session.Session{SID: parent, Name: "Папа"})
+	if r := f.report(petya); r.ActiveSeconds != 600 || r.RemainingSeconds != 3000 || r.Present {
+		t.Errorf("Петя: %+v", r)
+	}
+	if r := f.report(parent); r.State != "" || r.ActiveSeconds != 0 || !r.Present {
+		t.Errorf("Папа: %+v", r)
+	}
+}
+
+func TestSleepIsNotCounted(t *testing.T) {
+	f := setup(t, 60)
+	child := session.Session{SID: petya, Name: "Петя"}
+	f.run(time.Minute, child)
+	before := f.report(petya).ActiveSeconds
+	f.now = f.now.Add(3 * time.Hour)
+	f.run(time.Minute, child)
+	if got := f.report(petya).ActiveSeconds - before; got < 59 || got > 60 {
+		t.Errorf("после сна засчитано %d с", got)
+	}
+}
+
+func TestSurvivesRestart(t *testing.T) {
+	f := setup(t, 10)
+	child := session.Session{SID: petya, Name: "Петя"}
+	f.run(20*time.Minute, child)
+	if r := f.report(petya); r.State != rules.Limit || r.ActiveSeconds != 600 {
+		t.Fatalf("до перезагрузки: %+v", r)
+	}
+	if err := f.Extend(7, petya, "", rules.Grant{Minutes: 30}, f.now); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(10 * time.Minute)
+	f.reopen()
+	r := f.report(petya)
+	if r.State != rules.Extended || r.RemainingSeconds != 20*60 || r.ActiveSeconds != 600 {
+		t.Errorf("после перезагрузки: %+v", r)
+	}
+	// Та же команда, доставленная ещё раз, ничего не добавляет.
+	f.Extend(7, petya, "", rules.Grant{Minutes: 30}, f.now)
+	if again := f.report(petya); again.RemainingSeconds != r.RemainingSeconds {
+		t.Errorf("повторная команда продлила время: %+v", again)
+	}
+	f.Extend(8, petya, "", rules.Grant{Minutes: 5}, f.now)
+	if next := f.report(petya); next.RemainingSeconds != 25*60 {
+		t.Errorf("новая команда: %+v", next)
+	}
+}
+
+func TestRulesChangeKeepsUsage(t *testing.T) {
+	f := setup(t, 60)
+	f.run(10*time.Minute, session.Session{SID: petya, Name: "Петя"})
+	used := f.report(petya).ActiveSeconds
+	f.setLimit(5)
+	if r := f.report(petya); r.State != rules.Limit || r.ActiveSeconds != used {
+		t.Errorf("после уменьшения лимита: %+v", r)
+	}
+	if err := f.SetRules([]protocol.UserRules{}, f.now); err != nil {
+		t.Fatal(err)
+	}
+	if f.report(petya).State != "" {
+		t.Error("контроль не выключился")
+	}
+	if f.Extend(1, petya, "", rules.Grant{Minutes: 30}, f.now) == nil {
+		t.Error("продлено время без контроля")
+	}
+	if f.SetRules([]protocol.UserRules{{SID: petya, Settings: rules.Settings{LimitMinutes: -1}}}, f.now) == nil {
+		t.Error("приняты некорректные правила")
+	}
+}
+
+func TestDamagedFileStartsOver(t *testing.T) {
+	f := setup(t, 60)
+	if err := os.WriteFile(f.path, []byte("{мусор"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.reopen()
+	if n := len(f.Report(f.now)); n != 0 {
+		t.Errorf("пользователей: %d", n)
+	}
+	f.setLimit(60)
+	if f.report(petya).State != rules.Allowed {
+		t.Error("учёт не возобновился")
+	}
+}
+
+func TestIdleIsNotCounted(t *testing.T) {
+	f := setup(t, 60)
+	f.Tick(f.now, nil)
+	f.run(time.Minute, session.Session{SID: petya, Name: "Петя"})
+	f.run(10*time.Minute, session.Session{SID: petya, Name: "Петя", Idle: true})
+	if r := f.report(petya); r.ActiveSeconds != 60 || r.Present {
+		t.Errorf("простой засчитан: %+v", r)
+	}
+}
+
+func TestCode(t *testing.T) {
+	f := setup(t, 1)
+	child := session.Session{SID: petya, Name: "Петя"}
+	f.run(2*time.Minute, child)
+	if v, ok := f.View(petya, f.now); !ok || v.State != rules.Limit || v.HasCode || v.Opens.Hour() != 4 {
+		t.Fatalf("экран: %+v %v", v, ok)
+	}
+	if f.UnlockWithCode(petya, "", "", rules.Grant{Minutes: 30}, f.now) == nil {
+		t.Fatal("пустой код подошёл, пока код не задан")
+	}
+	h, _ := bcrypt.GenerateFromPassword([]byte("246810"), bcrypt.MinCost)
+	if err := f.SetCode(string(h), f.now); err != nil {
+		t.Fatal(err)
+	}
+
+	for range maxFails {
+		if f.UnlockWithCode(petya, "000000", "", rules.Grant{Minutes: 30}, f.now) == nil {
+			t.Fatal("подошёл неверный код")
+		}
+	}
+	f.reopen() // перезапуск не сбрасывает паузу
+	if f.UnlockWithCode(petya, "246810", "", rules.Grant{Minutes: 30}, f.now) == nil {
+		t.Fatal("код принят во время паузы")
+	}
+	f.now = f.now.Add(lockout)
+	if err := f.UnlockWithCode(petya, "246810", "", rules.Grant{Minutes: 30}, f.now); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := f.View(petya, f.now); v.State != rules.Extended || v.Remaining != 30*time.Minute {
+		t.Errorf("после кода: %+v", v)
+	}
+	if f.UnlockWithCode(parent, "246810", "", rules.Grant{Minutes: 30}, f.now) == nil {
+		t.Error("продлено время пользователю без контроля")
+	}
+
+	sent := f.Events()
+	if len(sent) != maxFails+2 {
+		t.Fatalf("событий: %d", len(sent))
+	}
+	f.Event(f.now, "новое")
+	f.Delivered(sent, f.now)
+	f.reopen()
+	if left := f.Events(); len(left) != 1 || left[0].Text != "новое" || left[0].ID <= sent[len(sent)-1].ID {
+		t.Errorf("после отправки осталось %+v", left)
+	}
+}

@@ -185,7 +185,14 @@ func uninstall() error {
 	if err != nil {
 		return err
 	}
-	if err := os.RemoveAll(root); err != nil {
+	// Окна и антивирус отпускают файлы не сразу после остановки службы.
+	for i := 0; i < 20; i++ {
+		if err = os.RemoveAll(root); err == nil {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if err != nil {
 		return fmt.Errorf("служба удалена, но папку %s удалите вручную: %w", root, err)
 	}
 	fmt.Println("Zontik удалён.")

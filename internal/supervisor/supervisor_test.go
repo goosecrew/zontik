@@ -17,6 +17,7 @@ import (
 
 	"github.com/goosecrew/zontik/internal/device"
 	"github.com/goosecrew/zontik/internal/signing"
+	"github.com/goosecrew/zontik/internal/testdir"
 )
 
 // Тестовый бинарник играет роль агента: его копии лежат в папках версий, а
@@ -63,7 +64,7 @@ type fixture struct {
 func setup(t *testing.T, offer string, versions ...string) fixture {
 	t.Helper()
 	pub, key, _ := ed25519.GenerateKey(nil)
-	f := fixture{dir: device.Dir(t.TempDir()), key: key}
+	f := fixture{dir: device.Dir(testdir.New(t)), key: key}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

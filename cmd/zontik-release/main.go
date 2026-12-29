@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/goosecrew/zontik/internal/device"
 	"github.com/goosecrew/zontik/internal/signing"
@@ -31,7 +32,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("укажите команду: keygen или build -version 0.1.0")
+		return errors.New("укажите команду: keygen, ui или build -version 0.1.0")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -47,6 +48,8 @@ func run(args []string) error {
 	switch args[0] {
 	case "keygen":
 		return keygen(*keyPath)
+	case "ui":
+		return buildUI()
 	case "build":
 		return build(*keyPath, *v, *out, *dist)
 	}
@@ -102,6 +105,9 @@ func build(keyPath, v, out, dist string) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
+	if err := buildUI(); err != nil {
+		return err
+	}
 	agent := filepath.Join(tmp, device.AgentExe)
 	if err := goBuild("./cmd/zontik-agent", agent, v, pub); err != nil {
 		return err
@@ -130,6 +136,41 @@ func build(keyPath, v, out, dist string) error {
 	fmt.Println("Релиз агента:", dir)
 	fmt.Println("Установщик:  ", filepath.Join(dist, "zontik-launcher.exe"))
 	return nil
+}
+
+// buildUI собирает окна компилятором, встроенным в Windows. Агент забирает
+// готовый exe внутрь себя, поэтому релиз остаётся одним файлом.
+func buildUI() error {
+	csc := filepath.Join(os.Getenv("WINDIR"), "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe")
+	if _, err := os.Stat(csc); err != nil {
+		return fmt.Errorf("окна собираются только на Windows с .NET Framework 4: %w", err)
+	}
+	tmp, err := os.MkdirTemp("", "zontik-ui-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	built := filepath.Join(tmp, "zontik-ui.exe")
+	cmd := exec.Command(csc, "-nologo", "-codepage:65001", "-utf8output", "-target:winexe", "-optimize+", "-warnaserror+", "-warn:4",
+		"-win32manifest:"+filepath.Join("ui", "app.manifest"), "-r:System.Web.Extensions.dll",
+		"-out:"+built, filepath.Join("ui", "*.cs"))
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	exe, err := os.ReadFile(built)
+	if err != nil {
+		return err
+	}
+	// Прошлую сборку может держать антивирус или облачный диск: ждём, пока отпустят.
+	target := filepath.Join("internal", "desktop", "bin", "zontik-ui.exe")
+	for i := 0; i < 20; i++ {
+		if err = os.WriteFile(target, exe, 0o755); err == nil {
+			return nil
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return err
 }
 
 func goBuild(pkg, out, v, pub string) error {

@@ -2,6 +2,7 @@
 //
 //	config.json                       адрес сервера и токен
 //	state.json                        какая версия запущена (пишет только launcher)
+//	time.json                         правила и потраченное время (пишет только агент)
 //	versions/<версия>/zontik-agent.exe
 //	versions/<версия>/manifest.json   подписанное описание
 package device
@@ -17,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"time"
 
 	"github.com/goosecrew/zontik/internal/signing"
 	"github.com/goosecrew/zontik/internal/version"
@@ -59,13 +61,20 @@ func (d Dir) path(parts ...string) string {
 	return filepath.Join(append([]string{string(d)}, parts...)...)
 }
 
+func (d Dir) TimePath() string { return d.path("time.json") }
+
+// ScreenDir: программа с окнами. Её запускает ребёнок, а папка данных для него
+// закрыта, поэтому она лежит рядом.
+func (d Dir) ScreenDir() string {
+	return filepath.Join(filepath.Dir(filepath.Clean(string(d))), "screen")
+}
 func (d Dir) LogPath() string            { return d.path("zontik.log") }
 func (d Dir) VersionDir(v string) string { return d.path("versions", v) }
 func (d Dir) AgentPath(v string) string  { return d.path("versions", v, AgentExe) }
 
-func (d Dir) LoadConfig() (c Config, err error) { return c, readJSON(d.path("config.json"), &c) }
+func (d Dir) LoadConfig() (c Config, err error) { return c, ReadJSON(d.path("config.json"), &c) }
 func (d Dir) SaveConfig(c Config) error         { return WriteJSON(d.path("config.json"), c) }
-func (d Dir) LoadState() (s State, err error)   { return s, readJSON(d.path("state.json"), &s) }
+func (d Dir) LoadState() (s State, err error)   { return s, ReadJSON(d.path("state.json"), &s) }
 func (d Dir) SaveState(s State) error           { return WriteJSON(d.path("state.json"), s) }
 
 // Verify проверяет подпись и содержимое установленной версии.
@@ -78,7 +87,7 @@ func (d Dir) Verify(pub ed25519.PublicKey, v string) error {
 
 func verifyDir(pub ed25519.PublicKey, dir, v string) error {
 	var s signing.Signed
-	if err := readJSON(filepath.Join(dir, ManifestFile), &s); err != nil {
+	if err := ReadJSON(filepath.Join(dir, ManifestFile), &s); err != nil {
 		return err
 	}
 	m, err := signing.Open(pub, s)
@@ -166,7 +175,7 @@ func (d Dir) Prune(keep ...string) error {
 	return errors.Join(errs...)
 }
 
-func readJSON(path string, v any) error {
+func ReadJSON(path string, v any) error {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -192,5 +201,11 @@ func WriteJSON(path string, v any) error {
 	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), path)
+	// Антивирус может на мгновение придержать файл, поэтому пробуем несколько раз.
+	for i := 0; ; i++ {
+		if err = os.Rename(f.Name(), path); err == nil || i == 5 {
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }

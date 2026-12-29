@@ -26,5 +26,13 @@
     <button>Получить код</button>
   </form>
 </section>
+<section class="card">
+  <h2>Родительский код</h2>
+  <p class="note">{{if .HasChildCode}}Код задан.{{else}}<strong>Код ещё не задан.</strong>{{end}} Его вводят на компьютере ребёнка, чтобы продлить время. Лучше, если он отличается от пароля панели: набирать его придётся при ребёнке.</p>
+  <form method="post" action="/code" class="inline">
+    <input type="password" name="code" minlength="6" maxlength="64" autocomplete="new-password" placeholder="Не короче 6 символов" aria-label="Новый код" required>
+    <button>{{if .HasChildCode}}Сменить{{else}}Задать{{end}}</button>
+  </form>
+</section>
 <p class="note">Последний релиз агента: {{or .Latest "нет"}}</p>
 {{end}}

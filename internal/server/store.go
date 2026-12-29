@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -28,18 +29,57 @@ CREATE TABLE IF NOT EXISTS devices (
 	version TEXT NOT NULL DEFAULT '',
 	blocked TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL,
-	last_seen INTEGER NOT NULL DEFAULT 0
+	last_seen INTEGER NOT NULL DEFAULT 0,
+	last_event INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS commands (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
 	type TEXT NOT NULL,
 	text TEXT NOT NULL,
+	sid TEXT NOT NULL DEFAULT '',
+	minutes INTEGER NOT NULL DEFAULT 0,
+	app TEXT NOT NULL DEFAULT '',
+	time_grant TEXT NOT NULL DEFAULT '',
 	error TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL,
 	finished_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS commands_device ON commands(device_id, finished_at);
+CREATE TABLE IF NOT EXISTS users (
+	device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+	sid TEXT NOT NULL,
+	name TEXT NOT NULL,
+	present INTEGER NOT NULL DEFAULT 0,
+	managed INTEGER NOT NULL DEFAULT 0,
+	limit_minutes INTEGER NOT NULL DEFAULT 0,
+	from_minute INTEGER NOT NULL DEFAULT 0,
+	to_minute INTEGER NOT NULL DEFAULT 0,
+	reset_hour INTEGER NOT NULL,
+	state TEXT NOT NULL DEFAULT '',
+	active INTEGER NOT NULL DEFAULT 0,
+	extra INTEGER NOT NULL DEFAULT 0,
+	remaining INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (device_id, sid)
+);
+CREATE TABLE IF NOT EXISTS app_rules (
+	device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+	sid TEXT NOT NULL,
+	app_key TEXT NOT NULL,
+	path TEXT NOT NULL,
+	name TEXT NOT NULL,
+	limit_minutes INTEGER NOT NULL DEFAULT 0,
+	from_minute INTEGER NOT NULL DEFAULT 0,
+	to_minute INTEGER NOT NULL DEFAULT 0,
+	banned INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (device_id, sid, app_key)
+);
+CREATE TABLE IF NOT EXISTS app_reports (
+	device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+	sid TEXT NOT NULL,
+	report TEXT NOT NULL,
+	PRIMARY KEY (device_id, sid)
+);
 CREATE TABLE IF NOT EXISTS events (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	created_at INTEGER NOT NULL,
@@ -91,6 +131,18 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// Колонки, которых не было в прежних версиях базы.
+	for _, c := range []string{"app", "time_grant"} {
+		var have int
+		err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('commands') WHERE name = ?`, c).Scan(&have)
+		if err == nil && have == 0 {
+			_, err = db.Exec(`ALTER TABLE commands ADD COLUMN ` + c + ` TEXT NOT NULL DEFAULT ''`)
+		}
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
 	return &Store{db, time.Now}, nil
 }
 
@@ -113,15 +165,33 @@ func (s *Store) SetPassword(password string) error {
 	if len([]rune(password)) < minPassword {
 		return errors.New("пароль должен быть не короче 6 символов")
 	}
-	h, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err := s.saveSecret("password", password); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM sessions`)
+	return err
+}
+
+func (s *Store) saveSecret(key, secret string) error {
+	h, err := bcrypt.GenerateFromPassword([]byte(secret), bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
-	if _, err := s.db.Exec(`INSERT INTO settings VALUES ('password', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, string(h)); err != nil {
-		return err
-	}
-	_, err = s.db.Exec(`DELETE FROM sessions`)
+	_, err = s.db.Exec(`INSERT INTO settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, string(h))
 	return err
+}
+
+// SetChildCode меняет родительский код, который вводят на компьютере ребёнка.
+// Он отделён от пароля панели: ребёнок может подсмотреть, как его набирают.
+func (s *Store) SetChildCode(code string) error { return s.saveSecret("child_code", code) }
+
+// ChildCodeHash возвращает пустую строку, если код не задан.
+func (s *Store) ChildCodeHash() (h string, err error) {
+	err = s.db.QueryRow(`SELECT value FROM settings WHERE key = 'child_code'`).Scan(&h)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return h, err
 }
 
 func (s *Store) HasPassword() bool {
@@ -253,8 +323,17 @@ func (s *Store) Seen(id, hostname, version string, blocked []string) error {
 
 // --- команды
 
-func (s *Store) AddCommand(deviceID, kind, text string) error {
-	_, err := s.db.Exec(`INSERT INTO commands (device_id, type, text, created_at) VALUES (?, ?, ?, ?)`, deviceID, kind, text, s.now().Unix())
+func (s *Store) AddCommand(deviceID string, c protocol.Command) error {
+	grant := ""
+	if c.Grant != nil {
+		b, err := json.Marshal(c.Grant)
+		if err != nil {
+			return err
+		}
+		grant = string(b)
+	}
+	_, err := s.db.Exec(`INSERT INTO commands (device_id, type, text, sid, minutes, app, time_grant, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		deviceID, c.Type, c.Text, c.SID, c.Minutes, c.App, grant, s.now().Unix())
 	return err
 }
 
@@ -266,7 +345,7 @@ func (s *Store) FinishCommand(deviceID string, r protocol.CommandResult) error {
 
 // PendingCommands не отдаёт устаревшие команды: вчерашнее сообщение только запутает.
 func (s *Store) PendingCommands(deviceID string) ([]protocol.Command, error) {
-	rows, err := s.db.Query(`SELECT id, type, text FROM commands WHERE device_id = ? AND finished_at = 0 AND created_at > ? ORDER BY id LIMIT 20`,
+	rows, err := s.db.Query(`SELECT id, type, text, sid, minutes, app, time_grant FROM commands WHERE device_id = ? AND finished_at = 0 AND created_at > ? ORDER BY id LIMIT 20`,
 		deviceID, s.now().Add(-commandTTL).Unix())
 	if err != nil {
 		return nil, err
@@ -275,8 +354,14 @@ func (s *Store) PendingCommands(deviceID string) ([]protocol.Command, error) {
 	var out []protocol.Command
 	for rows.Next() {
 		var c protocol.Command
-		if err := rows.Scan(&c.ID, &c.Type, &c.Text); err != nil {
+		var grant string
+		if err := rows.Scan(&c.ID, &c.Type, &c.Text, &c.SID, &c.Minutes, &c.App, &grant); err != nil {
 			return nil, err
+		}
+		if grant != "" {
+			if err := json.Unmarshal([]byte(grant), &c.Grant); err != nil {
+				return nil, err
+			}
 		}
 		out = append(out, c)
 	}
@@ -302,6 +387,34 @@ func (s *Store) RecentCommands(deviceID string) ([]Command, error) {
 
 // --- журнал
 
+// LogAgent записывает события, накопленные агентом. Уже полученные пропускает:
+// если ответ сервера потерялся, агент пришлёт их ещё раз.
+func (s *Store) LogAgent(d Device, events []protocol.AgentEvent) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var last int64
+	if err := tx.QueryRow(`SELECT last_event FROM devices WHERE id = ?`, d.ID).Scan(&last); err != nil {
+		return err
+	}
+	now := s.now().Unix()
+	for _, e := range events {
+		if e.ID <= last {
+			continue
+		}
+		last = e.ID
+		if _, err := tx.Exec(`INSERT INTO events (created_at, source, device, text) VALUES (?, 'агент', ?, ?)`, min(e.Time, now), d.Name, clip(e.Text, 300)); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE devices SET last_event = ? WHERE id = ?`, last, d.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) Log(source, device, text string) error {
 	now := s.now()
 	if _, err := s.db.Exec(`DELETE FROM events WHERE created_at < ?`, now.Add(-eventKeep).Unix()); err != nil {
@@ -312,7 +425,7 @@ func (s *Store) Log(source, device, text string) error {
 }
 
 func (s *Store) Events(limit int) ([]Event, error) {
-	rows, err := s.db.Query(`SELECT created_at, source, device, text FROM events ORDER BY id DESC LIMIT ?`, limit)
+	rows, err := s.db.Query(`SELECT created_at, source, device, text FROM events ORDER BY created_at DESC, id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}

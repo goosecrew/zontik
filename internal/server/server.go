@@ -44,7 +44,7 @@ func New(store *Store, releases Releases, baseURL string) (*Server, error) {
 		return nil, errors.New("адрес панели должен начинаться с http:// или https://")
 	}
 	s := &Server{store: store, releases: releases, baseURL: strings.TrimRight(baseURL, "/"), secure: u.Scheme == "https", pages: map[string]*template.Template{}}
-	funcs := template.FuncMap{"ago": s.ago, "online": s.online, "date": func(t int64) string { return time.Unix(t, 0).Format("02.01.2006 15:04:05") }, "status": s.status}
+	funcs := template.FuncMap{"ago": s.ago, "online": s.online, "date": func(t int64) string { return time.Unix(t, 0).Format("02.01.2006 15:04:05") }, "status": s.status, "span": span}
 	for _, p := range []string{"login", "index", "device", "journal"} {
 		t, err := template.New("").Funcs(funcs).ParseFS(assets, "templates/layout.html", "templates/"+p+".html")
 		if err != nil {
@@ -68,9 +68,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /{$}", s.admin(s.index))
 	mux.HandleFunc("GET /journal", s.admin(s.journal))
 	mux.HandleFunc("POST /devices", s.admin(s.addDevice))
+	mux.HandleFunc("POST /code", s.admin(s.setChildCode))
 	mux.HandleFunc("GET /devices/{id}", s.admin(s.devicePage))
 	mux.HandleFunc("POST /devices/{id}/message", s.admin(s.sendMessage))
 	mux.HandleFunc("POST /devices/{id}/delete", s.admin(s.deleteDevice))
+	mux.HandleFunc("POST /devices/{id}/users/{sid}/settings", s.admin(s.saveSettings))
+	mux.HandleFunc("POST /devices/{id}/users/{sid}/extend", s.admin(s.extend))
+	mux.HandleFunc("POST /devices/{id}/users/{sid}/apps", s.admin(s.saveApp))
+	mux.HandleFunc("POST /devices/{id}/users/{sid}/apps/delete", s.admin(s.deleteApp))
+	mux.HandleFunc("POST /devices/{id}/users/{sid}/apps/extend", s.admin(s.extendApp))
 
 	// Защита от CSRF: чужой сайт не сможет отправить форму от имени родителя.
 	protected := http.NewCrossOriginProtection().Handler(mux)
@@ -176,6 +182,7 @@ type indexData struct {
 	Anonymous                   bool
 	Devices                     []Device
 	Latest, Code, Name, BaseURL string
+	HasChildCode                bool
 }
 
 func (s *Server) indexWith(w http.ResponseWriter, code, name string) {
@@ -184,8 +191,13 @@ func (s *Server) indexWith(w http.ResponseWriter, code, name string) {
 		s.fail(w, err)
 		return
 	}
+	codeHash, err := s.store.ChildCodeHash()
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	_, latest, _ := s.releases.Latest("windows", "amd64", nil)
-	s.render(w, http.StatusOK, "index", indexData{Devices: devices, Latest: latest, Code: code, Name: name, BaseURL: s.baseURL})
+	s.render(w, http.StatusOK, "index", indexData{Devices: devices, Latest: latest, Code: code, Name: name, BaseURL: s.baseURL, HasChildCode: codeHash != ""})
 }
 
 func (s *Server) index(w http.ResponseWriter, r *http.Request) { s.indexWith(w, "", "") }
@@ -203,6 +215,20 @@ func (s *Server) addDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	s.event("веб", name, "Создан код подключения")
 	s.indexWith(w, code, name)
+}
+
+func (s *Server) setChildCode(w http.ResponseWriter, r *http.Request) {
+	code := r.FormValue("code")
+	if len([]rune(code)) < minPassword || len(code) > 64 { // bcrypt принимает не больше 72 байт
+		http.Error(w, "код должен быть не короче 6 символов и не длиннее 64 байт", http.StatusBadRequest)
+		return
+	}
+	if err := s.store.SetChildCode(code); err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.event("веб", "", "Родительский код изменён")
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (s *Server) journal(w http.ResponseWriter, r *http.Request) {
@@ -240,11 +266,21 @@ func (s *Server) devicePage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	users, err := s.store.Users(d.ID)
+	if err == nil {
+		err = s.fillApps(d.ID, users)
+	}
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	s.render(w, http.StatusOK, "device", struct {
 		Anonymous bool
 		Device    Device
+		Users     []User
 		Commands  []Command
-	}{false, d, commands})
+		NoApp     UserApp // пустая форма для новой программы
+	}{false, d, users, commands, UserApp{}})
 }
 
 func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
@@ -254,7 +290,7 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	text := clip(strings.TrimSpace(r.FormValue("text")), 500)
 	if text != "" {
-		if err := s.store.AddCommand(d.ID, protocol.CommandMessage, text); err != nil {
+		if err := s.store.AddCommand(d.ID, protocol.Command{Type: protocol.CommandMessage, Text: text}); err != nil {
 			s.fail(w, err)
 			return
 		}
@@ -304,9 +340,9 @@ func (s *Server) status(c Command) string {
 	case c.Error != "":
 		return "ошибка: " + c.Error
 	case c.FinishedAt != 0:
-		return "доставлено"
+		return "выполнено"
 	case s.store.now().Unix()-c.CreatedAt > int64(commandTTL.Seconds()):
-		return "не доставлено"
+		return "не выполнено: компьютер был выключен"
 	default:
 		return "ждёт компьютера"
 	}

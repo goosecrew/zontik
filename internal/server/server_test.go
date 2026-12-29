@@ -22,6 +22,7 @@ import (
 	"github.com/goosecrew/zontik/internal/device"
 	"github.com/goosecrew/zontik/internal/protocol"
 	"github.com/goosecrew/zontik/internal/signing"
+	"github.com/goosecrew/zontik/internal/testdir"
 )
 
 const password = "correct horse"
@@ -37,8 +38,8 @@ type fixture struct {
 
 func setup(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{t: t, releases: t.TempDir()}
-	store, err := OpenStore(filepath.Join(t.TempDir(), "test.db"))
+	f := &fixture{t: t, releases: testdir.New(t)}
+	store, err := OpenStore(filepath.Join(testdir.New(t), "test.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +145,7 @@ func TestFullCycle(t *testing.T) {
 		t.Error("выполненная команда выдана повторно")
 	}
 	req.Results = nil
-	if _, page = f.get("/devices/" + dev.DeviceID); !strings.Contains(page, "доставлено") {
+	if _, page = f.get("/devices/" + dev.DeviceID); !strings.Contains(page, "выполнено") {
 		t.Error("панель не показывает доставку")
 	}
 
@@ -184,7 +185,7 @@ func TestStaleCommandsAreNotDelivered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.store.AddCommand(id, protocol.CommandMessage, "вчерашнее")
+	f.store.AddCommand(id, protocol.Command{Type: protocol.CommandMessage, Text: "вчерашнее"})
 	f.skew.Store(int64(2 * time.Hour))
 	if c, err := f.store.PendingCommands(id); err != nil || len(c) != 0 {
 		t.Errorf("выдано %+v, %v", c, err)

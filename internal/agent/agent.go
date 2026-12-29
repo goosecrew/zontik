@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -16,7 +17,9 @@ import (
 	"github.com/goosecrew/zontik/internal/client"
 	"github.com/goosecrew/zontik/internal/device"
 	"github.com/goosecrew/zontik/internal/protocol"
+	"github.com/goosecrew/zontik/internal/rules"
 	"github.com/goosecrew/zontik/internal/signing"
+	"github.com/goosecrew/zontik/internal/timekeeper"
 	"github.com/goosecrew/zontik/internal/version"
 )
 
@@ -29,6 +32,8 @@ type Agent struct {
 	Events io.Writer
 	// Message показывает сообщение на экране.
 	Message func(text string) error
+	// Time считает время. Правила действуют и без связи с сервером.
+	Time *timekeeper.Keeper
 
 	client  client.Client
 	blocked []string
@@ -51,9 +56,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	var results []protocol.CommandResult
 	poll, healthy, lastErr, staged := 10*time.Second, false, "", ""
 	for {
+		events := a.Time.Events()
 		resp, err := a.client.Sync(ctx, protocol.SyncRequest{
 			Version: a.Version, Hostname: hostname, OS: runtime.GOOS, Arch: runtime.GOARCH,
-			Blocked: a.blocked, Results: results,
+			Blocked: a.blocked, Results: results, Users: a.Time.Report(time.Now()), Events: events,
 		})
 		if ctx.Err() != nil {
 			return nil
@@ -68,6 +74,13 @@ func (a *Agent) Run(ctx context.Context) error {
 			if lastErr != "" {
 				a.Log.Info("связь восстановлена")
 				lastErr = ""
+			}
+			a.Time.Delivered(events, time.Now())
+			if resp.Rules != nil {
+				err := errors.Join(a.Time.SetRules(resp.Rules, time.Now()), a.Time.SetCode(resp.CodeHash, time.Now()))
+				if err != nil {
+					a.Log.Error("не удалось сохранить правила", "error", err)
+				}
 			}
 			results = a.execute(resp.Commands)
 			if !healthy {
@@ -100,6 +113,14 @@ func (a *Agent) execute(commands []protocol.Command) []protocol.CommandResult {
 		switch c.Type {
 		case protocol.CommandMessage:
 			err = a.Message(c.Text)
+		case protocol.CommandExtend:
+			err = a.Time.Extend(c.ID, c.SID, "", rules.Grant{Minutes: c.Minutes}, time.Now())
+		case protocol.CommandExtendApp:
+			if c.App == "" || c.Grant == nil {
+				err = errors.New("не указано, какой программе и сколько добавить")
+			} else {
+				err = a.Time.Extend(c.ID, c.SID, c.App, *c.Grant, time.Now())
+			}
 		default:
 			err = fmt.Errorf("агент %s не знает команду %q", a.Version, c.Type)
 		}

@@ -1,0 +1,30 @@
+{{define "content"}}
+<h1>Компьютеры</h1>
+{{if .Code}}
+<section class="card accent">
+  <h2>Подключение: {{.Name}}</h2>
+  <p>Код действует один час и срабатывает один раз:</p>
+  <p class="code">{{.Code}}</p>
+  <p>На компьютере ребёнка откройте PowerShell от имени администратора в папке с <code>zontik-launcher.exe</code> и выполните:</p>
+  <pre>.\zontik-launcher.exe install -server {{.BaseURL}} -code {{.Code}}</pre>
+</section>
+{{end}}
+<div id="devices" data-live>
+  {{range .Devices}}
+  <a class="card row" href="/devices/{{.ID}}">
+    <span class="dot {{if online .}}on{{end}}"></span>
+    <span class="grow"><strong>{{.Name}}</strong><small>{{.Hostname}} · {{if online .}}на связи{{else}}{{ago .LastSeen}}{{end}}</small></span>
+    <small>{{with .Version}}v{{.}}{{end}}</small>
+  </a>
+  {{else}}<p class="note">Пока нет ни одного компьютера.</p>{{end}}
+</div>
+<section class="card">
+  <h2>Добавить компьютер</h2>
+  {{if not .Latest}}<p class="note">Сначала опубликуйте релиз агента: без него подключить компьютер не получится.</p>{{end}}
+  <form method="post" action="/devices" class="inline">
+    <input name="name" maxlength="60" placeholder="Например, компьютер Пети" aria-label="Название компьютера" required>
+    <button>Получить код</button>
+  </form>
+</section>
+<p class="note">Последний релиз агента: {{or .Latest "нет"}}</p>
+{{end}}

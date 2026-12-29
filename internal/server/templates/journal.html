@@ -1,0 +1,9 @@
+{{define "content"}}
+<h1>Журнал</h1>
+<section class="card">
+  <ul class="list" id="events" data-live>
+    {{range .Events}}<li><small>{{date .CreatedAt}}</small><span class="grow">{{with .Device}}<strong>{{.}}</strong>: {{end}}{{.Text}}</span><small>{{.Source}}</small></li>
+    {{else}}<li>Записей пока нет.</li>{{end}}
+  </ul>
+</section>
+{{end}}

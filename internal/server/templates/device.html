@@ -1,0 +1,24 @@
+{{define "content"}}
+<h1>{{.Device.Name}}</h1>
+<section class="card" id="state" data-live>
+  <dl>
+    <dt>Состояние</dt><dd><span class="dot {{if online .Device}}on{{end}}"></span> {{if online .Device}}на связи{{else}}{{ago .Device.LastSeen}}{{end}}</dd>
+    <dt>Имя в сети</dt><dd>{{.Device.Hostname}}</dd>
+    <dt>Версия агента</dt><dd>{{or .Device.Version "—"}}</dd>
+    {{with .Device.Blocked}}<dt>Отменённые обновления</dt><dd class="error">{{.}}</dd>{{end}}
+  </dl>
+</section>
+<section class="card">
+  <h2>Сообщение на экран</h2>
+  <form method="post" action="/devices/{{.Device.ID}}/message" class="inline">
+    <input name="text" maxlength="500" placeholder="Пора ужинать" aria-label="Текст сообщения" required>
+    <button>Отправить</button>
+  </form>
+  <ul id="commands" class="list" data-live>
+    {{range .Commands}}<li><span class="grow">{{.Text}}</span><small>{{status .}}</small></li>{{end}}
+  </ul>
+</section>
+<form method="post" action="/devices/{{.Device.ID}}/delete" data-confirm="Удалить компьютер из панели? Агент на нём потеряет связь с сервером.">
+  <button class="danger">Удалить компьютер</button>
+</form>
+{{end}}

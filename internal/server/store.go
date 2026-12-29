@@ -1,0 +1,329 @@
+package server
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+	_ "modernc.org/sqlite"
+
+	"github.com/goosecrew/zontik/internal/protocol"
+)
+
+const schema = `
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS enroll_codes (code_hash TEXT PRIMARY KEY, name TEXT NOT NULL, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS devices (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	token_hash TEXT NOT NULL UNIQUE,
+	hostname TEXT NOT NULL,
+	version TEXT NOT NULL DEFAULT '',
+	blocked TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	last_seen INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS commands (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+	type TEXT NOT NULL,
+	text TEXT NOT NULL,
+	error TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	finished_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS commands_device ON commands(device_id, finished_at);
+CREATE TABLE IF NOT EXISTS events (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	created_at INTEGER NOT NULL,
+	source TEXT NOT NULL,
+	device TEXT NOT NULL,
+	text TEXT NOT NULL
+);`
+
+const (
+	sessionIdle   = 15 * time.Minute
+	enrollTTL     = time.Hour
+	commandTTL    = time.Hour
+	eventKeep     = 90 * 24 * time.Hour
+	minPassword   = 6
+	codeAlphabet  = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // 32 символа без похожих 0/O и 1/I
+	enrollCodeLen = 8
+)
+
+var errNotFound = errors.New("не найдено")
+
+type Store struct {
+	db  *sql.DB
+	now func() time.Time
+}
+
+type Device struct {
+	ID, Name, Hostname, Version, Blocked string
+	CreatedAt, LastSeen                  int64
+}
+
+type Command struct {
+	ID                    int64
+	Text, Error           string
+	CreatedAt, FinishedAt int64
+}
+
+type Event struct {
+	CreatedAt            int64
+	Source, Device, Text string
+}
+
+func OpenStore(path string) (*Store, error) {
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Store{db, time.Now}, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func randomToken() string {
+	b := make([]byte, 32)
+	rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func hash(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:])
+}
+
+// --- пароль и сессии
+
+func (s *Store) SetPassword(password string) error {
+	if len([]rune(password)) < minPassword {
+		return errors.New("пароль должен быть не короче 6 символов")
+	}
+	h, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`INSERT INTO settings VALUES ('password', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, string(h)); err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`DELETE FROM sessions`)
+	return err
+}
+
+func (s *Store) HasPassword() bool {
+	var n int
+	return s.db.QueryRow(`SELECT count(*) FROM settings WHERE key = 'password'`).Scan(&n) == nil && n > 0
+}
+
+func (s *Store) CheckPassword(password string) bool {
+	var h string
+	if s.db.QueryRow(`SELECT value FROM settings WHERE key = 'password'`).Scan(&h) != nil {
+		return false
+	}
+	return bcrypt.CompareHashAndPassword([]byte(h), []byte(password)) == nil
+}
+
+func (s *Store) NewSession() (string, error) {
+	token := randomToken()
+	now := s.now()
+	if _, err := s.db.Exec(`DELETE FROM sessions WHERE expires_at < ?`, now.Unix()); err != nil {
+		return "", err
+	}
+	_, err := s.db.Exec(`INSERT INTO sessions VALUES (?, ?)`, hash(token), now.Add(sessionIdle).Unix())
+	return token, err
+}
+
+// UseSession проверяет сессию. Фоновое обновление страницы (extend=false) её
+// не продлевает, иначе открытая вкладка никогда бы не вышла по бездействию.
+func (s *Store) UseSession(token string, extend bool) bool {
+	now := s.now()
+	var expires int64
+	if s.db.QueryRow(`SELECT expires_at FROM sessions WHERE token_hash = ?`, hash(token)).Scan(&expires) != nil || expires < now.Unix() {
+		return false
+	}
+	if extend {
+		s.db.Exec(`UPDATE sessions SET expires_at = ? WHERE token_hash = ?`, now.Add(sessionIdle).Unix(), hash(token))
+	}
+	return true
+}
+
+func (s *Store) EndSession(token string) {
+	s.db.Exec(`DELETE FROM sessions WHERE token_hash = ?`, hash(token))
+}
+
+// --- устройства
+
+func (s *Store) NewEnrollCode(name string) (string, error) {
+	b := make([]byte, enrollCodeLen)
+	rand.Read(b)
+	for i := range b {
+		b[i] = codeAlphabet[int(b[i])%len(codeAlphabet)]
+	}
+	now := s.now()
+	if _, err := s.db.Exec(`DELETE FROM enroll_codes WHERE expires_at < ?`, now.Unix()); err != nil {
+		return "", err
+	}
+	_, err := s.db.Exec(`INSERT INTO enroll_codes VALUES (?, ?, ?)`, hash(string(b)), name, now.Add(enrollTTL).Unix())
+	return string(b[:4]) + "-" + string(b[4:]), err
+}
+
+// Enroll обменивает одноразовый код на постоянный токен устройства.
+func (s *Store) Enroll(code, hostname string) (id, token string, err error) {
+	code = strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(code))
+	tx, err := s.db.Begin()
+	if err != nil {
+		return "", "", err
+	}
+	defer tx.Rollback()
+	now := s.now().Unix()
+	var name string
+	err = tx.QueryRow(`DELETE FROM enroll_codes WHERE code_hash = ? AND expires_at >= ? RETURNING name`, hash(code), now).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", errNotFound
+	}
+	if err != nil {
+		return "", "", err
+	}
+	id, token = randomToken()[:16], randomToken()
+	if _, err := tx.Exec(`INSERT INTO devices (id, name, token_hash, hostname, created_at) VALUES (?, ?, ?, ?, ?)`, id, name, hash(token), hostname, now); err != nil {
+		return "", "", err
+	}
+	return id, token, tx.Commit()
+}
+
+const deviceColumns = `id, name, hostname, version, blocked, created_at, last_seen`
+
+func scanDevice(row interface{ Scan(...any) error }) (d Device, err error) {
+	err = row.Scan(&d.ID, &d.Name, &d.Hostname, &d.Version, &d.Blocked, &d.CreatedAt, &d.LastSeen)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = errNotFound
+	}
+	return d, err
+}
+
+func (s *Store) DeviceByToken(token string) (Device, error) {
+	return scanDevice(s.db.QueryRow(`SELECT `+deviceColumns+` FROM devices WHERE token_hash = ?`, hash(token)))
+}
+
+func (s *Store) Device(id string) (Device, error) {
+	return scanDevice(s.db.QueryRow(`SELECT `+deviceColumns+` FROM devices WHERE id = ?`, id))
+}
+
+func (s *Store) Devices() ([]Device, error) {
+	rows, err := s.db.Query(`SELECT ` + deviceColumns + ` FROM devices ORDER BY name, created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Device
+	for rows.Next() {
+		d, err := scanDevice(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteDevice(id string) error {
+	_, err := s.db.Exec(`DELETE FROM devices WHERE id = ?`, id)
+	return err
+}
+
+func (s *Store) Seen(id, hostname, version string, blocked []string) error {
+	_, err := s.db.Exec(`UPDATE devices SET hostname = ?, version = ?, blocked = ?, last_seen = ? WHERE id = ?`,
+		hostname, version, strings.Join(blocked, ", "), s.now().Unix(), id)
+	return err
+}
+
+// --- команды
+
+func (s *Store) AddCommand(deviceID, kind, text string) error {
+	_, err := s.db.Exec(`INSERT INTO commands (device_id, type, text, created_at) VALUES (?, ?, ?, ?)`, deviceID, kind, text, s.now().Unix())
+	return err
+}
+
+func (s *Store) FinishCommand(deviceID string, r protocol.CommandResult) error {
+	_, err := s.db.Exec(`UPDATE commands SET finished_at = ?, error = ? WHERE id = ? AND device_id = ? AND finished_at = 0`,
+		s.now().Unix(), r.Error, r.ID, deviceID)
+	return err
+}
+
+// PendingCommands не отдаёт устаревшие команды: вчерашнее сообщение только запутает.
+func (s *Store) PendingCommands(deviceID string) ([]protocol.Command, error) {
+	rows, err := s.db.Query(`SELECT id, type, text FROM commands WHERE device_id = ? AND finished_at = 0 AND created_at > ? ORDER BY id LIMIT 20`,
+		deviceID, s.now().Add(-commandTTL).Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []protocol.Command
+	for rows.Next() {
+		var c protocol.Command
+		if err := rows.Scan(&c.ID, &c.Type, &c.Text); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) RecentCommands(deviceID string) ([]Command, error) {
+	rows, err := s.db.Query(`SELECT id, text, error, created_at, finished_at FROM commands WHERE device_id = ? ORDER BY id DESC LIMIT 20`, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Command
+	for rows.Next() {
+		var c Command
+		if err := rows.Scan(&c.ID, &c.Text, &c.Error, &c.CreatedAt, &c.FinishedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// --- журнал
+
+func (s *Store) Log(source, device, text string) error {
+	now := s.now()
+	if _, err := s.db.Exec(`DELETE FROM events WHERE created_at < ?`, now.Add(-eventKeep).Unix()); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`INSERT INTO events (created_at, source, device, text) VALUES (?, ?, ?, ?)`, now.Unix(), source, device, text)
+	return err
+}
+
+func (s *Store) Events(limit int) ([]Event, error) {
+	rows, err := s.db.Query(`SELECT created_at, source, device, text FROM events ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Event
+	for rows.Next() {
+		var e Event
+		if err := rows.Scan(&e.CreatedAt, &e.Source, &e.Device, &e.Text); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}

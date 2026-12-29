@@ -113,9 +113,9 @@ func (k *Keeper) UnlockWithCode(sid, code, app string, g rules.Grant, now time.T
 	return nil
 }
 
-func (k *Keeper) event(now time.Time, text string) {
+func (k *Keeper) event(at time.Time, text string) {
 	k.data.LastEvent++
-	k.data.Events = append(k.data.Events, protocol.AgentEvent{ID: k.data.LastEvent, Time: now.Unix(), Text: text})
+	k.data.Events = append(k.data.Events, protocol.AgentEvent{ID: k.data.LastEvent, Time: at.Unix(), Text: text})
 	if n := len(k.data.Events); n > maxEvents {
 		k.data.Events = slices.Delete(k.data.Events, 0, n-maxEvents)
 	}
@@ -135,14 +135,22 @@ func (k *Keeper) Events() []protocol.AgentEvent {
 	return slices.Clone(k.data.Events)
 }
 
-// Delivered забывает события, которые сервер уже получил.
-func (k *Keeper) Delivered(sent []protocol.AgentEvent, now time.Time) {
-	if len(sent) == 0 {
-		return
-	}
+// Delivered забывает события и завершённые дни, которые сервер уже получил.
+func (k *Keeper) Delivered(sent []protocol.AgentEvent, days []protocol.DayReport, now time.Time) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	last := sent[len(sent)-1].ID
-	k.data.Events = slices.DeleteFunc(k.data.Events, func(e protocol.AgentEvent) bool { return e.ID <= last })
-	k.save(now)
+	changed := len(sent) > 0
+	if changed {
+		last := sent[len(sent)-1].ID
+		k.data.Events = slices.DeleteFunc(k.data.Events, func(e protocol.AgentEvent) bool { return e.ID <= last })
+	}
+	for _, d := range days {
+		if u := k.data.Users[d.SID]; d.Final && u != nil {
+			u.Past = slices.DeleteFunc(u.Past, func(p protocol.DayReport) bool { return p.Day == d.Day })
+			changed = true
+		}
+	}
+	if changed {
+		k.save(now)
+	}
 }

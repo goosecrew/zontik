@@ -200,11 +200,11 @@ func TestCode(t *testing.T) {
 	}
 
 	sent := f.Events()
-	if len(sent) != maxFails+2 {
+	if len(sent) != maxFails+4 { // ещё вход в Windows и исчерпанный лимит
 		t.Fatalf("событий: %d", len(sent))
 	}
 	f.Event(f.now, "новое")
-	f.Delivered(sent, f.now)
+	f.Delivered(sent, nil, f.now)
 	f.reopen()
 	if left := f.Events(); len(left) != 1 || left[0].Text != "новое" || left[0].ID <= sent[len(sent)-1].ID {
 		t.Errorf("после отправки осталось %+v", left)

@@ -61,6 +61,15 @@ const (
 	Locked   State = "locked" // закрыл родитель
 )
 
+// StateNames: состояния компьютера словами, для панели и журнала.
+var StateNames = map[State]string{
+	Allowed:  "можно пользоваться",
+	Extended: "действует продление",
+	Limit:    "дневной лимит исчерпан",
+	Hours:    "сейчас запрещённое время",
+	Locked:   "закрыт из панели",
+}
+
 func (s State) Blocked() bool { return s == Limit || s == Hours || s == Banned || s == Locked }
 
 type Status struct {

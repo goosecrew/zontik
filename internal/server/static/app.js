@@ -9,7 +9,7 @@ async function refresh() {
   if (document.hidden) return;
   try {
     // На странице, открытой после отправки формы, адрес /devices не читается через GET.
-    const url = location.pathname === "/devices" ? "/" : location.pathname;
+    const url = location.pathname === "/devices" ? "/" : location.pathname + location.search;
     const resp = await fetch(url, { headers: { "X-Background": "1" } });
     if (resp.redirected) return location.assign("/login");
     if (!resp.ok) return;

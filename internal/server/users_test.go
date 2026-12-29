@@ -83,7 +83,7 @@ func TestTimeSettingsAndExtension(t *testing.T) {
 	if len(resp.Commands) != 1 || resp.Commands[0].Type != protocol.CommandExtend || resp.Commands[0].SID != sid || resp.Commands[0].Minutes != 30 {
 		t.Errorf("команды: %+v", resp.Commands)
 	}
-	if _, page := f.get("/journal"); !strings.Contains(page, "дневной лимит исчерпан") || !strings.Contains(page, "продление на 30 мин") {
+	if _, page := f.get("/journal"); !strings.Contains(page, "продление на 30 мин") {
 		t.Error("событий нет в журнале")
 	}
 
@@ -130,7 +130,8 @@ func TestChildCodeAndAgentEvents(t *testing.T) {
 		t.Error("смена кода затронула пароль панели")
 	}
 
-	first, second := protocol.AgentEvent{ID: 1, Time: 1, Text: "первое"}, protocol.AgentEvent{ID: 2, Time: 2, Text: "второе"}
+	now := time.Now().Unix()
+	first, second := protocol.AgentEvent{ID: 1, Time: now, Text: "первое"}, protocol.AgentEvent{ID: 2, Time: now, Text: "второе"}
 	sync(first)
 	sync(first, second) // ответ на прошлый запрос потерялся
 	_, page := f.get("/journal")

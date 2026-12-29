@@ -105,7 +105,7 @@ func (s *Server) saveReports(d Device, reports []protocol.UserReport) ([]protoco
 			continue
 		}
 		r.Name = clip(r.Name, 100)
-		if stateNames[r.State] == "" {
+		if rules.StateNames[r.State] == "" {
 			r.State = ""
 		}
 		before[r.SID] = old
@@ -114,9 +114,6 @@ func (s *Server) saveReports(d Device, reports []protocol.UserReport) ([]protoco
 		}
 		if err := s.store.SaveAppReports(d.ID, r.SID, cleanApps(r.Apps)); err != nil {
 			return nil, err
-		}
-		if old.Managed && r.State != old.State && old.State != "" && r.State != "" {
-			s.event("агент", d.Name, r.Name+": "+stateNames[r.State])
 		}
 	}
 	apps, err := s.store.AppRules(d.ID)
@@ -130,14 +127,6 @@ func (s *Server) saveReports(d Device, reports []protocol.UserReport) ([]protoco
 		}
 	}
 	return out, nil
-}
-
-var stateNames = map[rules.State]string{
-	rules.Allowed:  "можно пользоваться",
-	rules.Extended: "действует продление",
-	rules.Limit:    "дневной лимит исчерпан",
-	rules.Hours:    "сейчас запрещённое время",
-	rules.Locked:   "закрыт из панели",
 }
 
 // --- действия родителя
@@ -318,7 +307,7 @@ func (u User) StateText() string {
 	if u.State == "" {
 		return "ждём ответа компьютера"
 	}
-	return stateNames[u.State]
+	return rules.StateNames[u.State]
 }
 func (u User) Blocked() bool       { return u.State.Blocked() }
 func (u User) HasHours() bool      { return u.From != u.To }

@@ -18,12 +18,15 @@ const (
 )
 
 // sessionInfoEx повторяет начало WTSINFOEXW: дальше нам ничего не нужно.
+// Пропущены WinStationName, UserName и DomainName.
 type sessionInfoEx struct {
 	Level        uint32
 	_            uint32
 	SessionID    uint32
 	SessionState uint32
 	SessionFlags int32
+	_            [33 + 21 + 18]uint16
+	LogonTime    int64
 }
 
 func query(id, class uint32, use func(p unsafe.Pointer, size uint32)) error {
@@ -85,7 +88,8 @@ func read(id uint32) (Session, error) {
 	s := Session{ID: id, SID: sid.String(), Name: name}
 	err = query(id, wtsSessionInfoEx, func(p unsafe.Pointer, size uint32) {
 		if size >= uint32(unsafe.Sizeof(sessionInfoEx{})) {
-			s.Locked = (*sessionInfoEx)(p).SessionFlags == flagLocked
+			info := (*sessionInfoEx)(p)
+			s.Locked, s.Logon = info.SessionFlags == flagLocked, info.LogonTime
 		}
 	})
 	return s, err

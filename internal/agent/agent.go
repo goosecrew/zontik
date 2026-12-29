@@ -56,10 +56,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	var results []protocol.CommandResult
 	poll, healthy, lastErr, staged := 10*time.Second, false, "", ""
 	for {
-		events := a.Time.Events()
+		events, days := a.Time.Events(), a.Time.Days(time.Now())
 		resp, err := a.client.Sync(ctx, protocol.SyncRequest{
 			Version: a.Version, Hostname: hostname, OS: runtime.GOOS, Arch: runtime.GOARCH,
-			Blocked: a.blocked, Results: results, Users: a.Time.Report(time.Now()), Events: events,
+			Blocked: a.blocked, Results: results, Users: a.Time.Report(time.Now()), Events: events, Days: days,
 		})
 		if ctx.Err() != nil {
 			return nil
@@ -75,7 +75,7 @@ func (a *Agent) Run(ctx context.Context) error {
 				a.Log.Info("связь восстановлена")
 				lastErr = ""
 			}
-			a.Time.Delivered(events, time.Now())
+			a.Time.Delivered(events, days, time.Now())
 			if resp.Rules != nil {
 				err := errors.Join(a.Time.SetRules(resp.Rules, time.Now()), a.Time.SetCode(resp.CodeHash, time.Now()))
 				if err != nil {

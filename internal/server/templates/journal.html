@@ -1,9 +1,37 @@
 {{define "content"}}
 <h1>Журнал</h1>
+<div class="tabs">{{range .Periods}}<a href="/journal?period={{.Key}}" {{if eq .Key $.Period.Key}}aria-current="page"{{end}}>{{.Name}}</a>{{end}}</div>
 <section class="card">
-  <ul class="list" id="events" data-live>
-    {{range .Events}}<li><small>{{date .CreatedAt}}</small><span class="grow">{{with .Device}}<strong>{{.}}</strong>: {{end}}{{.Text}}</span><small>{{.Source}}</small></li>
-    {{else}}<li>Записей пока нет.</li>{{end}}
-  </ul>
+  <h2>Время за компьютером</h2>
+  {{range .Days}}
+  <details class="day">
+    <summary><span class="grow"><strong>{{.User}}</strong>, {{.Title}}{{if $.ManyDevices}} <small>{{.Device}}</small>{{end}}</span><strong>{{span .Total}}</strong></summary>
+    <p class="note">{{if .Extra}}По продлению {{span .Extra}}. {{end}}Простой {{span .Idle}}.</p>
+    <ul class="list">
+      {{range .Apps}}<li><span class="grow">{{.Name}}</span><span>{{span .Seconds}}</span></li>
+      {{else}}<li>Программы не замечены.</li>{{end}}
+    </ul>
+  </details>
+  {{else}}<p class="note">За это время записей нет. Они появляются, когда для ребёнка включён контроль.</p>{{end}}
+  {{if .Days}}<p class="download"><a href="/journal/time.csv?period={{.Period.Key}}" download>Скачать время в CSV</a></p>{{end}}
+</section>
+<section class="card">
+  <h2>События</h2>
+  <div id="events" data-live>
+    <ul class="list">
+      {{range .Events}}<li><small>{{date .CreatedAt}}</small><span class="grow">{{with .Device}}<strong>{{.}}</strong>: {{end}}{{.Text}}</span><small>{{.Source}}</small></li>
+      {{else}}<li>Записей пока нет.</li>{{end}}
+    </ul>
+    {{if .More}}<p class="note">Показаны последние {{.Shown}}. В файле CSV будут все.</p>{{end}}
+  </div>
+  <p class="download"><a href="/journal/events.csv?period={{.Period.Key}}" download>Скачать события в CSV</a></p>
+</section>
+<section class="card">
+  <h2>Срок хранения</h2>
+  <p class="note">Всё, что старше, удаляется само. Если уменьшить срок, лишние записи пропадут сразу.</p>
+  <form method="post" action="/journal/keep" class="inline keep" data-confirm="Записи старше этого срока будут удалены без возможности вернуть. Сохранить?">
+    <label><input type="number" name="days" min="1" max="{{.Max}}" value="{{.Keep}}" required> дней</label>
+    <button class="quiet">Сохранить</button>
+  </form>
 </section>
 {{end}}

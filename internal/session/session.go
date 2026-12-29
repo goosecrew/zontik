@@ -5,6 +5,8 @@ package session
 type Session struct {
 	ID        uint32
 	SID, Name string
+	// Logon: когда вошли в Windows, отличает один вход от другого. 0: неизвестно.
+	Logon int64
 	// Locked: экран заблокирован, время не идёт.
 	Locked bool
 	// Idle: давно не трогали мышь и клавиатуру. Служба этого не видит,

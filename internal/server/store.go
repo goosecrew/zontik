@@ -86,13 +86,32 @@ CREATE TABLE IF NOT EXISTS events (
 	source TEXT NOT NULL,
 	device TEXT NOT NULL,
 	text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_time ON events(created_at);
+CREATE TABLE IF NOT EXISTS days (
+	device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+	sid TEXT NOT NULL,
+	day TEXT NOT NULL,
+	active INTEGER NOT NULL,
+	extra INTEGER NOT NULL,
+	idle INTEGER NOT NULL,
+	PRIMARY KEY (device_id, sid, day)
+);
+CREATE TABLE IF NOT EXISTS app_days (
+	device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+	sid TEXT NOT NULL,
+	day TEXT NOT NULL,
+	app_key TEXT NOT NULL,
+	path TEXT NOT NULL,
+	name TEXT NOT NULL,
+	seconds INTEGER NOT NULL,
+	PRIMARY KEY (device_id, sid, day, app_key)
 );`
 
 const (
 	sessionIdle   = 15 * time.Minute
 	enrollTTL     = time.Hour
 	commandTTL    = time.Hour
-	eventKeep     = 90 * 24 * time.Hour
 	minPassword   = 6
 	codeAlphabet  = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // 32 символа без похожих 0/O и 1/I
 	enrollCodeLen = 8
@@ -115,11 +134,6 @@ type Command struct {
 	Type                  string
 	Text, Error           string
 	CreatedAt, FinishedAt int64
-}
-
-type Event struct {
-	CreatedAt            int64
-	Source, Device, Text string
 }
 
 func OpenStore(path string) (*Store, error) {
@@ -405,62 +419,6 @@ func (s *Store) RecentCommands(deviceID string) ([]Command, error) {
 			return nil, err
 		}
 		out = append(out, c)
-	}
-	return out, rows.Err()
-}
-
-// --- журнал
-
-// LogAgent записывает события, накопленные агентом. Уже полученные пропускает:
-// если ответ сервера потерялся, агент пришлёт их ещё раз.
-func (s *Store) LogAgent(d Device, events []protocol.AgentEvent) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var last int64
-	if err := tx.QueryRow(`SELECT last_event FROM devices WHERE id = ?`, d.ID).Scan(&last); err != nil {
-		return err
-	}
-	now := s.now().Unix()
-	for _, e := range events {
-		if e.ID <= last {
-			continue
-		}
-		last = e.ID
-		if _, err := tx.Exec(`INSERT INTO events (created_at, source, device, text) VALUES (?, 'агент', ?, ?)`, min(e.Time, now), d.Name, clip(e.Text, 300)); err != nil {
-			return err
-		}
-	}
-	if _, err := tx.Exec(`UPDATE devices SET last_event = ? WHERE id = ?`, last, d.ID); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-func (s *Store) Log(source, device, text string) error {
-	now := s.now()
-	if _, err := s.db.Exec(`DELETE FROM events WHERE created_at < ?`, now.Add(-eventKeep).Unix()); err != nil {
-		return err
-	}
-	_, err := s.db.Exec(`INSERT INTO events (created_at, source, device, text) VALUES (?, ?, ?, ?)`, now.Unix(), source, device, text)
-	return err
-}
-
-func (s *Store) Events(limit int) ([]Event, error) {
-	rows, err := s.db.Query(`SELECT created_at, source, device, text FROM events ORDER BY created_at DESC, id DESC LIMIT ?`, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Event
-	for rows.Next() {
-		var e Event
-		if err := rows.Scan(&e.CreatedAt, &e.Source, &e.Device, &e.Text); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
 	}
 	return out, rows.Err()
 }

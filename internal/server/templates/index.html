@@ -6,7 +6,7 @@
   <p>Код действует один час и срабатывает один раз:</p>
   <p class="code">{{.Code}}</p>
   <p>На компьютере ребёнка откройте PowerShell от имени администратора в папке с <code>zontik-launcher.exe</code> и выполните:</p>
-  <pre>.\zontik-launcher.exe install -server {{.BaseURL}} -code {{.Code}}</pre>
+  <pre>.\zontik-launcher.exe install -server {{.BaseURL}} -code {{.Code}}{{if .Insecure}} -insecure{{end}}</pre>
 </section>
 {{end}}
 <div id="devices" data-live>

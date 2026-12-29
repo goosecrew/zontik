@@ -120,7 +120,7 @@
     {{with .Device.Blocked}}<dt>Отменённые обновления</dt><dd class="error">{{.}}</dd>{{end}}
   </dl>
 </section>
-<form method="post" action="/devices/{{.Device.ID}}/delete" data-confirm="Удалить компьютер из панели? Агент на нём потеряет связь с сервером, но последние правила продолжат действовать.">
+<form method="post" action="/devices/{{.Device.ID}}/delete" data-confirm="Удалить компьютер из панели? Агент на нём потеряет связь с сервером, но последние правила продолжат действовать. Время по дням пропадёт из журнала.">
   <button class="danger">Удалить компьютер</button>
 </form>
 {{end}}

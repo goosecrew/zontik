@@ -33,17 +33,6 @@ type AppView struct {
 	Limit bool
 }
 
-// roll начинает новый день. Программы сбрасываются вместе с общим временем.
-func (u *user) roll(now time.Time) {
-	day := u.Usage.Day
-	u.Usage.Roll(*u.Rules, now)
-	if u.Usage.Day != day {
-		for _, a := range u.Apps {
-			a.Usage = rules.AppUsage{}
-		}
-	}
-}
-
 func (u *user) appRule(key string) (rules.App, bool) {
 	for _, r := range u.AppRules {
 		if rules.AppKey(r.Path) == key {

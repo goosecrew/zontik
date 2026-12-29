@@ -13,7 +13,7 @@ import (
 const pollSeconds = 10
 
 func readBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(v); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(v); err != nil {
 		http.Error(w, "некорректный запрос", http.StatusBadRequest)
 		return false
 	}
@@ -102,6 +102,16 @@ func (s *Server) sync(w http.ResponseWriter, r *http.Request, d Device) {
 	if err != nil {
 		s.fail(w, err)
 		return
+	}
+	if len(req.Days) > 0 {
+		users, err := s.store.Users(d.ID)
+		if err == nil {
+			err = s.store.SaveDays(d.ID, s.cleanDays(req.Days, users))
+		}
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
 	}
 	commands, err := s.store.PendingCommands(d.ID)
 	if err != nil {

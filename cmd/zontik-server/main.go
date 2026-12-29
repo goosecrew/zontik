@@ -38,7 +38,16 @@ func run(args []string) error {
 	addr := fs.String("addr", "127.0.0.1:8080", "адрес, на котором слушать (:8080, чтобы открыть в локальную сеть)")
 	releases := fs.String("releases", "releases", "папка с релизами агента")
 	baseURL := fs.String("url", "http://localhost:8080", "адрес панели, как его видят другие компьютеры")
+	logPath := fs.String("log", "", "файл журнала сервера, без него пишет на экран")
 	fs.Parse(args)
+	if *logPath != "" {
+		f, err := os.OpenFile(*logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		log.SetOutput(f)
+	}
 
 	if err := os.MkdirAll(*data, 0o700); err != nil {
 		return err
@@ -56,6 +65,9 @@ func run(args []string) error {
 			return err
 		}
 		if err := store.SetPassword(password); err != nil {
+			return err
+		}
+		if err := store.Log("сервер", "", "Пароль панели изменён"); err != nil {
 			return err
 		}
 		fmt.Println("Пароль сохранён.")

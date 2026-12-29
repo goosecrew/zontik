@@ -67,6 +67,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /logout", s.admin(s.logout))
 	mux.HandleFunc("GET /{$}", s.admin(s.index))
 	mux.HandleFunc("GET /journal", s.admin(s.journal))
+	mux.HandleFunc("GET /journal/events.csv", s.admin(s.eventsCSV))
+	mux.HandleFunc("GET /journal/time.csv", s.admin(s.timeCSV))
+	mux.HandleFunc("POST /journal/keep", s.admin(s.saveKeepDays))
 	mux.HandleFunc("POST /devices", s.admin(s.addDevice))
 	mux.HandleFunc("POST /code", s.admin(s.setChildCode))
 	mux.HandleFunc("GET /devices/{id}", s.admin(s.devicePage))
@@ -172,6 +175,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(cookieName); err == nil {
 		s.store.EndSession(c.Value)
+		s.event("веб", "", "Выход из панели")
 	}
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Path: "/", MaxAge: -1})
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
@@ -184,6 +188,8 @@ type indexData struct {
 	Devices                     []Device
 	Latest, Code, Name, BaseURL string
 	HasChildCode                bool
+	// Insecure: без ключа -insecure установщик откажется работать по http://.
+	Insecure bool
 }
 
 func (s *Server) indexWith(w http.ResponseWriter, code, name string) {
@@ -198,7 +204,7 @@ func (s *Server) indexWith(w http.ResponseWriter, code, name string) {
 		return
 	}
 	_, latest, _ := s.releases.Latest("windows", "amd64", nil)
-	s.render(w, http.StatusOK, "index", indexData{Devices: devices, Latest: latest, Code: code, Name: name, BaseURL: s.baseURL, HasChildCode: codeHash != ""})
+	s.render(w, http.StatusOK, "index", indexData{Devices: devices, Latest: latest, Code: code, Name: name, BaseURL: s.baseURL, HasChildCode: codeHash != "", Insecure: !s.secure})
 }
 
 func (s *Server) index(w http.ResponseWriter, r *http.Request) { s.indexWith(w, "", "") }
@@ -230,18 +236,6 @@ func (s *Server) setChildCode(w http.ResponseWriter, r *http.Request) {
 	}
 	s.event("веб", "", "Родительский код изменён")
 	http.Redirect(w, r, "/", http.StatusSeeOther)
-}
-
-func (s *Server) journal(w http.ResponseWriter, r *http.Request) {
-	events, err := s.store.Events(200)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	s.render(w, http.StatusOK, "journal", struct {
-		Anonymous bool
-		Events    []Event
-	}{false, events})
 }
 
 func (s *Server) findDevice(w http.ResponseWriter, r *http.Request) (Device, bool) {

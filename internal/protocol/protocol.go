@@ -29,6 +29,25 @@ type SyncRequest struct {
 	Results []CommandResult `json:"results,omitempty"`
 	Users   []UserReport    `json:"users,omitempty"`
 	Events  []AgentEvent    `json:"events,omitempty"`
+	Days    []DayReport     `json:"days,omitempty"`
+}
+
+// DayReport: время пользователя за один день. Текущий день приходит с каждым
+// запросом, завершённые (Final), пока сервер их не примет.
+type DayReport struct {
+	SID           string   `json:"sid,omitempty"`
+	Day           string   `json:"day"` // 2026-12-29
+	Final         bool     `json:"final,omitempty"`
+	ActiveSeconds int64    `json:"active,omitempty"`
+	ExtraSeconds  int64    `json:"extra,omitempty"`
+	IdleSeconds   int64    `json:"idle,omitempty"`
+	Apps          []DayApp `json:"apps,omitempty"`
+}
+
+type DayApp struct {
+	Path    string `json:"path"`
+	Name    string `json:"name"`
+	Seconds int64  `json:"seconds"`
 }
 
 // AgentEvent: запись для журнала. Номера растут, поэтому повторно присланное

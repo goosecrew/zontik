@@ -12,7 +12,7 @@ Invoke-Go run ./cmd/zontik-release build -key $key -version 0.2.0 -out "$bin\rel
 Invoke-Go run ./cmd/zontik-release build -key $key -version 0.1.0 -out "$bin\releases" -dist "$bin\dist"
 Move-Item "$bin\dist\zontik-launcher.exe" $bin
 Remove-Item "$bin\dist", $key -Recurse
-Copy-Item "$PSScriptRoot\check.ps1", "$PSScriptRoot\restricted.ps1", "internal\desktop\bin\zontik-ui.exe" $bin
+Copy-Item "$PSScriptRoot\check.ps1", "$PSScriptRoot\probe.ps1", "$PSScriptRoot\restricted.ps1", "internal\desktop\bin\zontik-ui.exe" $bin
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" -nologo -codepage:65001 -utf8output -target:exe "-out:$bin\cycles.exe" "$PSScriptRoot\Cycles.cs"
 if ($LASTEXITCODE) { throw 'Cycles.cs не собрался' }
 $wsb = @"

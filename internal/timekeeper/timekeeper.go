@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"os"
 	"slices"
 	"sort"
 	"sync"
@@ -35,6 +36,17 @@ type user struct {
 	AppRules []rules.App     `json:"app_rules,omitempty"`
 	Apps     map[string]*app `json:"apps,omitempty"`
 
+	// Idle: сколько за сегодня не трогали мышь и клавиатуру или держали экран
+	// заблокированным. Past: завершённые дни, которых ещё нет на сервере.
+	Idle time.Duration        `json:"idle,omitempty"`
+	Past []protocol.DayReport `json:"past,omitempty"`
+	// In: вошёл в Windows. Logon отличает один вход от другого, InAt: когда его
+	// видели в последний раз.
+	In    bool      `json:"in,omitempty"`
+	Logon int64     `json:"logon,omitempty"`
+	InAt  time.Time `json:"in_at,omitzero"`
+
+	missing time.Time // с какого момента его не видно
 	present bool
 	state   rules.State
 	app     string // ключ программы на переднем плане
@@ -52,6 +64,11 @@ type file struct {
 
 	Events    []protocol.AgentEvent `json:"events,omitempty"`
 	LastEvent int64                 `json:"last_event,omitempty"`
+
+	// Running остаётся на диске, если агент завершили силой. Host: процесс службы,
+	// из которой он запущен.
+	Running bool `json:"running,omitempty"`
+	Host    int  `json:"host,omitempty"`
 }
 
 type Keeper struct {
@@ -63,12 +80,14 @@ type Keeper struct {
 	data     file
 	lastTick time.Time
 	lastSave time.Time
+	host     int
+	started  bool
 }
 
 // Open читает сохранённый учёт. Повреждённый файл не должен оставить компьютер
 // вообще без агента, поэтому в таком случае учёт начинается заново.
 func Open(path string, log *slog.Logger) *Keeper {
-	k := &Keeper{path: path, log: log}
+	k := &Keeper{path: path, log: log, host: os.Getppid()}
 	if err := device.ReadJSON(path, &k.data); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		log.Error("учёт времени не читается, начинаю заново", "error", err)
 		k.data = file{}
@@ -89,6 +108,7 @@ func (k *Keeper) Run(ctx context.Context, sessions func() ([]session.Session, er
 		select {
 		case <-ctx.Done():
 			k.mu.Lock()
+			k.data.Running = false
 			k.save(time.Now())
 			k.mu.Unlock()
 			return
@@ -118,6 +138,7 @@ func (k *Keeper) Tick(now time.Time, sessions []session.Session) {
 		step = 0
 	}
 	k.lastTick = now
+	events := k.data.LastEvent
 
 	for _, u := range k.data.Users {
 		u.present, u.app = false, ""
@@ -129,8 +150,17 @@ func (k *Keeper) Tick(now time.Time, sessions []session.Session) {
 			k.data.Users[s.SID] = u
 		}
 		u.Name = s.Name
-		if s.Locked || s.Idle || u.present {
+		if u.present {
 			continue // второй сеанс того же пользователя время не удваивает
+		}
+		if s.Locked || s.Idle {
+			if u.Rules != nil {
+				u.roll(now)
+				if !u.Usage.Status(*u.Rules, now).State.Blocked() {
+					u.Idle += step
+				}
+			}
+			continue
 		}
 		u.present = true
 		if u.Rules != nil {
@@ -139,6 +169,7 @@ func (k *Keeper) Tick(now time.Time, sessions []session.Session) {
 			u.Usage.Spend(*u.Rules, now, step)
 		}
 	}
+	k.watch(now, sessions)
 	for _, u := range k.data.Users {
 		if u.Rules == nil {
 			u.state = ""
@@ -147,10 +178,14 @@ func (k *Keeper) Tick(now time.Time, sessions []session.Session) {
 		u.roll(now)
 		if st := u.Usage.Status(*u.Rules, now).State; st != u.state {
 			k.log.Info("состояние изменилось", "user", u.Name, "from", u.state, "to", st)
+			if u.state != "" {
+				k.event(now, u.Name+": "+rules.StateNames[st])
+			}
 			u.state = st
 		}
 	}
-	if now.Sub(k.lastSave) >= saveEvery {
+	// Номер события сохраняем сразу: повторно выданный номер сервер бы пропустил.
+	if k.data.LastEvent != events || now.Sub(k.lastSave) >= saveEvery {
 		k.save(now)
 	}
 }

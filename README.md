@@ -29,7 +29,7 @@
 Комплект с сервером, установщиком и руководством собирает одна команда. Он появится в `dist/zontik-0.1.0`, рядом будет zip:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\dist\kit.ps1 -Version 0.1.1
+powershell -ExecutionPolicy Bypass -File tools\dist\kit.ps1 -Version 0.1.2
 ```
 
 Нужен ключ подписи, см. ниже. Уже собранный релиз этой версии используется повторно.

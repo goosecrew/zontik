@@ -20,6 +20,7 @@ function Wait-Until($what, [scriptblock]$test, $limit = 60) {
 }
 . "$PSScriptRoot\probe.ps1"
 $base = 'http://192.168.1.50:8080'
+$version = (Get-ChildItem "$Next\server\releases" | Select-Object -Last 1).Name
 function Read-Answer($r) { [Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray()) }
 function Get-Page($path) { Read-Answer (Invoke-WebRequest -UseBasicParsing -WebSession $web -TimeoutSec 10 ($base + $path)) }
 function Send-Form($path, $form) { Read-Answer (Invoke-WebRequest -UseBasicParsing -WebSession $web -TimeoutSec 10 -Method Post -Body $form ($base + $path)) }
@@ -45,6 +46,25 @@ function Send-Command($console, $text) {
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $ae = [System.Windows.Automation.AutomationElement]
 function Click-Element($e, [bool]$right = $false) { $r = $e.Current.BoundingRectangle; [Probe]::Click([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2), $right) | Out-Null }
+# Ставит сервер: порт (пусто = просто Enter) и пароль вводятся с клавиатуры
+function Install-Server($console, [string[]]$ports, $password, $url) {
+    Send-Command $console 'powershell -ExecutionPolicy Bypass -File .\install-server.ps1'
+    Start-Sleep 5
+    foreach ($p in $ports) { if ($p) { Send-Keys $p }; Send-Enter; Start-Sleep 2 }
+    Wait-Until 'сервер скопирован' { Test-Path 'C:\Program Files\Zontik Server\data\zontik.db' } 40 | Out-Null
+    Start-Sleep 2
+    if ($url -eq $base) { Save-Window $console.Window 'server-password' }
+    Send-Keys $password; Send-Enter; Start-Sleep 1; Send-Keys $password; Send-Enter
+    Wait-Until "панель открывается: $url" { Invoke-WebRequest -UseBasicParsing "$url/login" -SessionVariable script:web } 60 | Out-Null
+}
+# Подключает компьютер командой со страницы панели, как есть
+function Install-Child($console, $what) {
+    $page = Send-Form '/devices' @{ name = 'Компьютер Пети' }
+    $command = [Net.WebUtility]::HtmlDecode([regex]::Match($page, '(?s)<pre>(.*?)</pre>').Groups[1].Value).Trim()
+    Write-Log "команда из панели: $command"
+    Send-Command $console $command
+    Wait-Until $what { (Get-Service Zontik).Status -eq 'Running' } 90 | Out-Null
+}
 function Get-UI { Get-CimInstance Win32_Process -Filter "Name like 'zontik-ui%'" | Select-Object -First 1 }
 
 try {
@@ -60,12 +80,9 @@ try {
 
     # Шаг 1. Сервер
     $c = Open-Console 'C:\Zontik\server'
-    Send-Command $c 'powershell -ExecutionPolicy Bypass -File .\install-server.ps1'
-    Wait-Until 'сервер скопирован' { Test-Path 'C:\Program Files\Zontik Server\data\zontik.db' } 40 | Out-Null
-    Start-Sleep 2
-    Save-Window $c.Window 'server-password'
-    Send-Keys '20262026'; Send-Enter; Start-Sleep 1; Send-Keys '20262026'; Send-Enter
-    Wait-Until 'панель открывается по адресу в сети' { Invoke-WebRequest -UseBasicParsing "$base/login" -SessionVariable script:web } 60 | Out-Null
+    # До 0.1.2 установщик о порте не спрашивал
+    $ask = @(if (Select-String -Quiet 'Read-Port' C:\Zontik\server\install-server.ps1) { '' })
+    Install-Server $c $ask '20262026' $base
     Start-Sleep 3
     Save-Window $c.Window 'server-done'
     $owner = Get-CimInstance Win32_Process -Filter "Name='zontik-server.exe'" | ForEach-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwner).User }
@@ -76,12 +93,8 @@ try {
     Send-Form '/code' @{ code = '246810' } | Out-Null
 
     # Шаг 2. Компьютер ребёнка: команда берётся со страницы панели как есть
-    $page = Send-Form '/devices' @{ name = 'Компьютер Пети' }
-    $command = [Net.WebUtility]::HtmlDecode([regex]::Match($page, '(?s)<pre>(.*?)</pre>').Groups[1].Value).Trim()
-    Write-Log "команда из панели: $command"
     $c2 = Open-Console 'C:\Zontik\child'
-    Send-Command $c2 $command
-    Wait-Until 'служба установлена командой из панели' { (Get-Service Zontik).Status -eq 'Running' } 90 | Out-Null
+    Install-Child $c2 'служба установлена командой из панели'
     Start-Sleep 2
     Save-Window $c2.Window 'child-done'
     $device = [regex]::Match((Get-Page '/'), '/devices/([\w-]+)"').Groups[1].Value
@@ -158,7 +171,7 @@ try {
     $c = Open-Console 'C:\'
     Copy-Item -Recurse $Next C:\Zontik-new
     Send-Command $c 'cd C:\Zontik-new\server; powershell -ExecutionPolicy Bypass -File .\install-server.ps1'
-    Wait-Until 'агент обновился сам' { (Get-Page "/devices/$device").Contains('0.1.1') } 150 | Out-Null
+    Wait-Until 'агент обновился сам' { (Get-Page "/devices/$device").Contains($version) } 150 | Out-Null
     Save-Window $c.Window 'server-update'
     Test-Step 'данные и вход сохранились' ((Get-Page '/').Contains('Компьютер Пети'))
     # Как браузер по http://IP: без Sec-Fetch-Site, зато с Origin. Саму панель в браузере проходит panel.mjs
@@ -174,14 +187,62 @@ try {
     Wait-Until 'копия данных сделана' { (Get-Item 'C:\Zontik-copy-*\zontik.db').Length -gt 0 } 20 | Out-Null
     Wait-Until 'после копии сервер работает' { (Get-Page '/').Contains('Компьютер Пети') } 30 | Out-Null
 
-    # Удаление
-    Send-Command $c 'cd C:\Zontik\child; .\zontik-launcher.exe uninstall'
-    Wait-Until 'агент удалён' { -not (Get-Service Zontik -ErrorAction SilentlyContinue) -and -not (Test-Path 'C:\Program Files\Zontik') } 60 | Out-Null
-    Start-Sleep 1
-    Send-Command $c 'cd C:\Zontik\server; powershell -ExecutionPolicy Bypass -File .\install-server.ps1 -Uninstall'
-    Wait-Until 'сервер убран' { -not (Get-ScheduledTask -TaskName 'Zontik Server' -ErrorAction SilentlyContinue) -and -not (Get-Process zontik-server -ErrorAction SilentlyContinue) } 40 | Out-Null
-    Start-Sleep 3
+    # Удаление и установка заново: ставится уже новый комплект
+    $gone = { -not (Get-ScheduledTask -TaskName 'Zontik Server' -ErrorAction SilentlyContinue) -and -not (Get-Process zontik-server -ErrorAction SilentlyContinue) -and -not (Get-NetFirewallRule -DisplayName 'Zontik Server' -ErrorAction SilentlyContinue) }
+    $childGone = { -not (Get-Service Zontik -ErrorAction SilentlyContinue) -and -not (Test-Path 'C:\Program Files\Zontik') }
+    Stop-Process -Id $c.Id -Force
+    $c = Open-Console 'C:\Zontik-new\child'
+    Send-Command $c '.\zontik-launcher.exe uninstall'
+    Wait-Until 'агент удалён' $childGone 60 | Out-Null
+    Send-Command $c 'cd ..\server; powershell -ExecutionPolicy Bypass -File .\install-server.ps1 -Uninstall'
+    Wait-Until 'сервер убран' $gone 40 | Out-Null
+    Test-Step 'данные остались' (Test-Path 'C:\Program Files\Zontik Server\data\zontik.db')
+    Start-Sleep 2
+    Send-Command $c 'powershell -ExecutionPolicy Bypass -File .\install-server.ps1 -Uninstall -RemoveData'
+    Wait-Until 'сервер удалён с данными' { -not (Test-Path 'C:\Program Files\Zontik Server') } 40 | Out-Null
+    Start-Sleep 2
     Save-Window $c.Window 'uninstall'
+
+    # Чистая установка по руководству: порт по Enter
+    Stop-Process -Id $c.Id -Force
+    $c = Open-Console 'C:\Zontik-new\server'
+    Install-Server $c @('') '20282028' $base
+    Start-Sleep 3
+    Save-Window $c.Window 'server-done'
+    Test-Step 'пароль новый, данных старых нет' (-not (Send-Form '/login' @{ password = '20282028' }).Contains('Компьютер Пети'))
+    Send-Command $c 'cd ..\child'
+    Install-Child $c 'агент подключён после установки заново'
+
+    # Как делают руками: остановили службу и удалили папки
+    Stop-Service Zontik; Start-Sleep 2; Get-Process zontik-* | Where-Object Name -ne 'zontik-server' | Stop-Process -Force
+    Remove-Item -Recurse -Force 'C:\Program Files\Zontik'
+    Send-Command $c '.\zontik-launcher.exe uninstall'
+    Wait-Until 'служба без папки убрана' $childGone 60 | Out-Null
+    Install-Child $c 'агент поставлен снова'
+    Stop-Service Zontik; & sc.exe delete Zontik | Out-Null
+    Wait-Until 'служба удалена руками, папка осталась' { -not (Get-Service Zontik -ErrorAction SilentlyContinue) -and (Test-Path 'C:\Program Files\Zontik') } 20 | Out-Null
+    Send-Command $c '.\zontik-launcher.exe uninstall'
+    Wait-Until 'папка без службы убрана' $childGone 60 | Out-Null
+    Stop-ScheduledTask 'Zontik Server'; Get-Process zontik-server -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
+    Remove-Item -Recurse -Force 'C:\Program Files\Zontik Server'
+    Send-Command $c 'cd ..\server'
+    # Занятый порт не берёт, свой берёт
+    $busy = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Loopback, 8090); $busy.Start()
+    Install-Server $c @('8090', '8091') '20292029' 'http://192.168.1.50:8091'
+    $busy.Stop()
+    Start-Sleep 2
+    Save-Window $c.Window 'server-port'
+    $base = 'http://192.168.1.50:8091'
+    Test-Step 'правило брандмауэра на свой порт' ((Get-NetFirewallRule -DisplayName 'Zontik Server' | Get-NetFirewallPortFilter).LocalPort -eq '8091')
+    Test-Step 'сервер встал после ручного удаления' (-not (Send-Form '/login' @{ password = '20292029' }).Contains('name="password"'))
+    Send-Command $c 'cd ..\child'
+    Install-Child $c 'агент подключён после ручного удаления'
+
+    # Смена порта сохраняет данные
+    Send-Command $c 'cd ..\server; powershell -ExecutionPolicy Bypass -File .\install-server.ps1 -Port 8092'
+    Wait-Until 'порт сменился, пароль прежний' { (Read-Answer (Invoke-WebRequest -UseBasicParsing -Method Post -Body @{ password = '20292029' } 'http://192.168.1.50:8092/login' -SessionVariable other)).Contains('Компьютер Пети') } 60 | Out-Null
+    Start-Sleep 2
+    Save-Window $c.Window 'server-moved'
 } catch {
     Test-Step 'сценарий дошёл до конца' $false ("$_ " + $_.InvocationInfo.PositionMessage)
     [Probe]::Shot("$Out\failure.png") | Out-Null

@@ -104,7 +104,7 @@ func install(server, code string) (err error) {
 		return err
 	}
 	if _, err := os.Stat(root); err == nil {
-		return fmt.Errorf("папка %s уже есть, хотя служба не установлена; проверьте её и удалите", root)
+		return fmt.Errorf("от прошлой установки осталась папка %s; выполните uninstall и повторите", root)
 	}
 	data := filepath.Join(root, "data")
 	if err := os.MkdirAll(data, 0o700); err != nil {
@@ -159,15 +159,27 @@ func install(server, code string) (err error) {
 	return nil
 }
 
+// uninstall убирает и остатки: службу без папки и папку без службы.
 func uninstall() error {
 	m, err := connect()
 	if err != nil {
 		return err
 	}
 	defer m.Disconnect()
-	s, err := m.OpenService(serviceName)
+	root, err := installDir()
 	if err != nil {
-		return errors.New("служба Zontik не установлена")
+		return err
+	}
+	s, err := m.OpenService(serviceName)
+	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
+			fmt.Println("Zontik на этом компьютере не установлен, удалять нечего.")
+			return nil
+		}
+		return removeFiles(root)
+	}
+	if err != nil {
+		return err
 	}
 	defer s.Close()
 	if st, err := s.Control(svc.Stop); err == nil {
@@ -181,10 +193,10 @@ func uninstall() error {
 	if err := s.Delete(); err != nil {
 		return err
 	}
-	root, err := installDir()
-	if err != nil {
-		return err
-	}
+	return removeFiles(root)
+}
+
+func removeFiles(root string) (err error) {
 	// Окна и антивирус отпускают файлы не сразу после остановки службы.
 	for i := 0; i < 20; i++ {
 		if err = os.RemoveAll(root); err == nil {
@@ -193,7 +205,7 @@ func uninstall() error {
 		time.Sleep(500 * time.Millisecond)
 	}
 	if err != nil {
-		return fmt.Errorf("служба удалена, но папку %s удалите вручную: %w", root, err)
+		return fmt.Errorf("служба удалена, а папка %s занята; перезагрузите компьютер и повторите uninstall: %w", root, err)
 	}
 	fmt.Println("Zontik удалён.")
 	return nil

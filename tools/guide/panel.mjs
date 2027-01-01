@@ -6,10 +6,12 @@ import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const [base, password, out] = process.argv.slice(2);
+const [base, password, out, exe = "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"] = process.argv.slice(2);
+// Браузер ходит по сетевому адресу: на localhost он шлёт другие заголовки, и ошибки входа там не видны.
+const view = "http://192.168.1.50:8080";
 const profile = mkdtempSync(join(tmpdir(), "zontik-guide-"));
-const edge = spawn("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-  ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--lang=ru", "about:blank"], { stdio: "ignore" });
+const edge = spawn(exe,
+  ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--lang=ru", `--host-resolver-rules=MAP 192.168.1.50:8080 ${new URL(base).host}`, "about:blank"], { stdio: "ignore" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const portFile = join(profile, "DevToolsActivePort");
@@ -39,7 +41,7 @@ const loaded = async (act) => {
   for (let i = 0; i < 100 && !events.includes("Page.loadEventFired"); i++) await sleep(50);
   await sleep(150);
 };
-const go = (path) => loaded(() => cdp("Page.navigate", { url: base + path }));
+const go = (path) => loaded(() => cdp("Page.navigate", { url: view + path }));
 const click = (sel) => loaded(() => js(`document.querySelector(${JSON.stringify(sel)}).click()`));
 const fill = (sel, v) => js(`(()=>{const e=document.querySelector(${JSON.stringify(sel)}); if(e.type==="checkbox") e.checked=${JSON.stringify(v)}; else e.value=${JSON.stringify(v)};})()`);
 const size = (width, height, mobile = false) => cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile });
@@ -63,6 +65,7 @@ try {
   await fill("input[name=password]", password);
   await shot("panel-login", "header", "main section");
   await click("main form button");
+  if (!(await js(`!!document.querySelector("form[action='/code']")`))) throw new Error("не вошёл: " + await js("document.body.innerText"));
   await shot("panel-empty", "header", "main p.note:last-child");
 
   await fill("input[name=code]", "246810");

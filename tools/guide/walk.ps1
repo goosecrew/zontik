@@ -161,6 +161,10 @@ try {
     Wait-Until 'агент обновился сам' { (Get-Page "/devices/$device").Contains('0.1.1') } 150 | Out-Null
     Save-Window $c.Window 'server-update'
     Test-Step 'данные и вход сохранились' ((Get-Page '/').Contains('Компьютер Пети'))
+    # Как браузер по http://IP: без Sec-Fetch-Site, зато с Origin. Саму панель в браузере проходит panel.mjs
+    $policy = (Invoke-WebRequest -UseBasicParsing "$base/login").Headers['Referrer-Policy']
+    $r = Read-Answer (Invoke-WebRequest -UseBasicParsing -Method Post -Headers @{ Origin = $base } -Body @{ password = '20262026' } "$base/login" -SessionVariable other)
+    Test-Step 'вход из браузера по адресу в сети' ($policy -eq 'same-origin' -and $r.Contains('Компьютер Пети')) $policy
     Send-Command $c 'powershell -ExecutionPolicy Bypass -File .\install-server.ps1 -ChangePassword'
     Start-Sleep 5; Send-Keys '20272027'; Send-Enter; Start-Sleep 1; Send-Keys '20272027'; Send-Enter
     Wait-Until 'пароль сменился' { $r = Invoke-WebRequest -UseBasicParsing -Method Post -Body @{ password = '20272027' } "$base/login" -SessionVariable script:web; (Read-Answer $r) -match 'Компьютер Пети' } 20 | Out-Null

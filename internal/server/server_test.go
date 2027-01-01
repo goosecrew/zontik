@@ -218,6 +218,29 @@ func TestAccessControl(t *testing.T) {
 	}
 }
 
+// По http://IP браузер не шлёт Sec-Fetch-Site, и защита сверяет Origin с адресом панели.
+// С политикой no-referrer браузер прислал бы Origin: null, и войти было бы нельзя.
+func TestLoginByAddress(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	resp, err := f.browser.Get(f.url + "/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if p := resp.Header.Get("Referrer-Policy"); p != "same-origin" {
+		t.Errorf("Referrer-Policy: %q", p)
+	}
+	for origin, want := range map[string]int{f.url: http.StatusOK, "null": http.StatusForbidden, "http://evil.example": http.StatusForbidden} {
+		req, _ := http.NewRequest("POST", f.url+"/login", strings.NewReader("password="+password))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", origin)
+		if code, _ := f.read(f.browser.Do(req)); code != want {
+			t.Errorf("вход с Origin %q: код %d, нужен %d", origin, code, want)
+		}
+	}
+}
+
 func TestLoginLockout(t *testing.T) {
 	t.Parallel()
 	f := setup(t)

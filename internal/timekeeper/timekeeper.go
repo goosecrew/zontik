@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -46,6 +47,13 @@ type user struct {
 	Logon int64     `json:"logon,omitempty"`
 	InAt  time.Time `json:"in_at,omitzero"`
 
+	// Welcomed: подсказку про значок в трее уже показывали. Pinned: значок уже
+	// выводили из-за стрелки на панель задач.
+	Welcomed bool `json:"welcomed,omitempty"`
+	Pinned   bool `json:"pinned,omitempty"`
+	// Last: когда его в последний раз видели за компьютером.
+	Last time.Time `json:"last,omitzero"`
+
 	missing time.Time // с какого момента его не видно
 	present bool
 	state   rules.State
@@ -65,6 +73,12 @@ type file struct {
 	Events    []protocol.AgentEvent `json:"events,omitempty"`
 	LastEvent int64                 `json:"last_event,omitempty"`
 
+	Power power `json:"power,omitzero"`
+	// Vouchers: одноразовые коды с сервера. Used: уже введённые, о которых сервер
+	// ещё не знает.
+	Vouchers []protocol.Voucher     `json:"vouchers,omitempty"`
+	Used     []protocol.UsedVoucher `json:"used,omitempty"`
+
 	// Running остаётся на диске, если агент завершили силой. Host: процесс службы,
 	// из которой он запущен.
 	Running bool `json:"running,omitempty"`
@@ -82,6 +96,7 @@ type Keeper struct {
 	lastSave time.Time
 	host     int
 	started  bool
+	link     string // что не так со связью с сервером, пусто: всё в порядке
 }
 
 // Open читает сохранённый учёт. Повреждённый файл не должен оставить компьютер
@@ -162,14 +177,27 @@ func (k *Keeper) Tick(now time.Time, sessions []session.Session) {
 			}
 			continue
 		}
-		u.present = true
+		u.present, u.Last = true, now.UTC()
 		if u.Rules != nil {
 			u.roll(now)
 			u.spendApp(s, now, step)
 			u.Usage.Spend(*u.Rules, now, step)
 		}
 	}
-	k.watch(now, sessions)
+	here := map[string]session.Session{}
+	for _, s := range sessions {
+		if _, ok := here[s.SID]; !ok {
+			here[s.SID] = s
+		}
+	}
+	kept := false
+	if !k.started {
+		k.started = true
+		kept = k.restarted(now, here)
+		k.data.Running, k.data.Host = true, k.host
+	}
+	k.powerTick(now, kept)
+	k.watch(now, here)
 	for _, u := range k.data.Users {
 		if u.Rules == nil {
 			u.state = ""
@@ -277,6 +305,80 @@ func (k *Keeper) Lock(id int64, sid string, locked bool, now time.Time) error {
 	u.Usage.Lock(locked)
 	k.data.LastExtend = id
 	return k.save(now)
+}
+
+// SetLink запоминает, что не так со связью с сервером. Пусто: связь есть.
+func (k *Keeper) SetLink(problem string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.link = problem
+}
+
+// UserView: пользователь под контролем, как его видит родитель.
+type UserView struct {
+	SID, Name string
+	rules.Status
+	Present bool
+}
+
+// Overview: всё, что показывает значок в учётной записи без контроля.
+type Overview struct {
+	Users   []UserView
+	HasCode bool
+	// Link: что не так со связью с сервером, пусто: всё в порядке.
+	Link string
+}
+
+func (k *Keeper) Overview(now time.Time) Overview {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	o := Overview{HasCode: k.data.CodeHash != "", Link: k.link}
+	for sid, u := range k.data.Users {
+		if u.Rules == nil {
+			continue
+		}
+		u.roll(now)
+		o.Users = append(o.Users, UserView{SID: sid, Name: u.Name, Status: u.Usage.Status(*u.Rules, now), Present: u.present})
+		o.HasCode = o.HasCode || k.hasVoucher(sid, now)
+	}
+	sort.Slice(o.Users, func(i, j int) bool {
+		a, b := o.Users[i], o.Users[j]
+		return strings.ToLower(a.Name) < strings.ToLower(b.Name) || strings.EqualFold(a.Name, b.Name) && a.SID < b.SID
+	})
+	return o
+}
+
+// Welcome говорит, пора ли показать пользователю подсказку про значок в трее, и
+// запоминает, что её показали.
+func (k *Keeper) Welcome(sid, name string, now time.Time) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	u := k.data.Users[sid]
+	if u == nil {
+		u = &user{Name: name}
+		k.data.Users[sid] = u
+	}
+	if u.Welcomed {
+		return false
+	}
+	u.Welcomed = true
+	k.save(now)
+	return true
+}
+
+// PinTray говорит, пора ли вывести значок пользователя под контролем на панель
+// задач: Windows прячет новые значки за стрелкой, и остатка времени не видно.
+// Делается один раз: если потом значок спрячут обратно, это решение хозяина.
+func (k *Keeper) PinTray(sid string, now time.Time) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	u := k.data.Users[sid]
+	if u == nil || u.Rules == nil || u.Pinned {
+		return false
+	}
+	u.Pinned = true
+	k.save(now)
+	return true
 }
 
 // Report описывает всех замеченных пользователей для сервера.

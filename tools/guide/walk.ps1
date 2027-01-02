@@ -57,13 +57,21 @@ function Install-Server($console, [string[]]$ports, $password, $url) {
     Send-Keys $password; Send-Enter; Start-Sleep 1; Send-Keys $password; Send-Enter
     Wait-Until "панель открывается: $url" { Invoke-WebRequest -UseBasicParsing "$url/login" -SessionVariable script:web } 60 | Out-Null
 }
-# Подключает компьютер командой со страницы панели, как есть
-function Install-Child($console, $what) {
-    $page = Send-Form '/devices' @{ name = 'Компьютер Пети' }
+# Подключает компьютер командой со страницы панели, как есть. Готово, когда служба
+# работает, а компьютер с этим названием в панели на связи.
+function Install-Child($console, $what, $name = 'Компьютер Пети') {
+    $page = Send-Form '/devices' @{ name = $name }
     $command = [Net.WebUtility]::HtmlDecode([regex]::Match($page, '(?s)<pre>(.*?)</pre>').Groups[1].Value).Trim()
     Write-Log "команда из панели: $command"
     Send-Command $console $command
-    Wait-Until $what { (Get-Service Zontik).Status -eq 'Running' } 90 | Out-Null
+    Wait-Until $what { (Get-Service Zontik).Status -eq 'Running' -and (Get-Page '/') -match ('<strong>' + [regex]::Escape($name) + '</strong><small>[^<]*на связи') } 90 | Out-Null
+}
+# Значок Zontik в трее: координаты его середины. Сначала раскрывает стрелку «^».
+function Find-Tray {
+    $tray = $ae::RootElement.FindAll('Children', [System.Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.ClassName -eq 'Shell_TrayWnd' }
+    $arrow = $tray.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.ClassName -eq 'Button' -and -not $_.Current.Name } | Select-Object -Last 1
+    if ($arrow -and -not [Probe]::Yellow(520, 300)) { Click-Element $arrow; Start-Sleep 1 }
+    [Probe]::Yellow(520, 300)
 }
 function Get-UI { Get-CimInstance Win32_Process -Filter "Name like 'zontik-ui%'" | Select-Object -First 1 }
 
@@ -89,7 +97,7 @@ try {
     Test-Step 'сервер работает не от администратора' ($owner -eq 'LOCAL SERVICE') $owner
     Test-Step 'обычные пользователи не читают базу' (-not ((Get-Acl 'C:\Program Files\Zontik Server\data').Access | Where-Object { $_.IdentityReference -match 'Users|Пользователи' }))
     Test-Step 'правило брандмауэра' ((Get-NetFirewallRule -DisplayName 'Zontik Server').Enabled -eq 'True')
-    Test-Step 'пароль подходит' ((Send-Form '/login' @{ password = '20262026' }) -match 'Родительский код')
+    Test-Step 'пароль подходит' ((Send-Form '/login' @{ password = '20262026' }) -match 'Добавить компьютер')
     Send-Form '/code' @{ code = '246810' } | Out-Null
 
     # Шаг 2. Компьютер ребёнка: команда берётся со страницы панели как есть
@@ -97,6 +105,12 @@ try {
     Install-Child $c2 'служба установлена командой из панели'
     Start-Sleep 2
     Save-Window $c2.Window 'child-done'
+    if (Test-Path "$Kit\server\releases\$version") {
+        # Первый раз после установки Zontik рассказывает, где его значок
+        Wait-Until 'подсказка про значок' { $u = Get-UI; $u -and [Probe]::FindForm($u.ProcessId) } 30 | Out-Null
+        Start-Sleep 1
+        [Probe]::Corner(520, 220, "$Out\hello.png") | Out-Null
+    }
     $device = [regex]::Match((Get-Page '/'), '/devices/([\w-]+)"').Groups[1].Value
     $sid = Wait-Until 'компьютер на связи' { $m = [regex]::Match((Get-Page "/devices/$device"), 'id="u-(S-1-[\d-]+)"'); if ($m.Success) { $m.Groups[1].Value } }
     function Set-Rules($form) { $form.managed = '1'; $form.reset = '4'; Send-Form "/devices/$device/users/$sid/settings" $form | Out-Null }
@@ -104,16 +118,45 @@ try {
     # Окно самой проверки не должно попасть в снимки
     (New-Object -ComObject Shell.Application).MinimizeAll()
 
-    # Шаг 3. Что видит ребёнок
+    # Шаг 3. Значок у родителя: контроль ещё ни для кого не включён. До 0.2.0 его не было
     [Probe]::Chord([byte[]]@(0x10)) | Out-Null
+    $fresh = Test-Path "$Kit\server\releases\$version"
+    if ($fresh) {
+        Wait-Until 'окна запущены и без контроля' { Get-UI } 30 | Out-Null
+        Wait-Until 'подсказка про значок ушла сама' { -not [Probe]::FindForm((Get-UI).ProcessId) } 40 | Out-Null
+        $icon = Wait-Until 'значок у родителя' { Find-Tray } 15
+        if ($icon) {
+            [Probe]::Click($icon[0], $icon[1], $false) | Out-Null
+            $form = Wait-Until 'окно значка у родителя' { [Probe]::FindForm((Get-UI).ProcessId) } 10
+            Start-Sleep 1
+            if ($form) { Save-Window $form 'tray-parent' }
+            [Probe]::Chord([byte[]]@(0x1B)) | Out-Null
+            Start-Sleep 1
+        } else { [Probe]::Corner(520, 300, "$Out\tray-parent-missing.png") | Out-Null }
+    }
+
+    # Шаг 4. Что видит ребёнок
     Set-Rules @{ minutes = '11' }
     Wait-Until 'окна запущены' { Get-UI } | Out-Null
-    Start-Sleep 4
-    $tray = $ae::RootElement.FindAll('Children', [System.Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.ClassName -eq 'Shell_TrayWnd' }
-    $arrow = $tray.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.ClassName -eq 'Button' -and -not $_.Current.Name } | Select-Object -Last 1
-    if ($arrow) { Click-Element $arrow; Start-Sleep 1 }
-    $icon = Wait-Until 'значок в трее' { [Probe]::Yellow(520, 300) } 10
+    Wait-Until 'правила дошли до компьютера' { (Get-Page "/devices/$device") -match 'осталось (10|11) мин' } 40 | Out-Null
+    Start-Sleep 3
+    if ($fresh) {
+        # Сразу Windows значок из-за стрелки не выпускает, только со следующего входа
+        Test-Step 'со следующего входа значок ребёнка будет на виду' ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer').EnableAutoTray -eq 0)
+    }
+    $icon = Wait-Until 'значок в трее' { Find-Tray } 15
     if (-not $icon) { [Probe]::Corner(520, 300, "$Out\tray-missing.png") | Out-Null }
+    if ($icon -and $fresh) {
+        # Щелчок левой кнопкой: окно с остатком
+        [Probe]::Click($icon[0], $icon[1], $false) | Out-Null
+        $form = Wait-Until 'окно значка у ребёнка' { [Probe]::FindForm((Get-UI).ProcessId) } 10
+        Start-Sleep 1
+        [Probe]::Corner(520, 360, "$Out\tray-info.png") | Out-Null
+        [Probe]::Chord([byte[]]@(0x1B)) | Out-Null
+        Start-Sleep 1
+        Test-Step 'окно значка закрылось по Esc' (-not [Probe]::FindForm((Get-UI).ProcessId))
+        $icon = Find-Tray # после щелчка Windows могла свернуть скрытые значки
+    }
     if ($icon) {
         [Probe]::Click($icon[0], $icon[1], $true) | Out-Null
         Start-Sleep 1
@@ -170,9 +213,30 @@ try {
     # Обновление: новая папка server поверх старой, пароль не спрашивается
     $c = Open-Console 'C:\'
     Copy-Item -Recurse $Next C:\Zontik-new
+    $was = (Get-Process zontik-server).StartTime
     Send-Command $c 'cd C:\Zontik-new\server; powershell -ExecutionPolicy Bypass -File .\install-server.ps1'
-    Wait-Until 'агент обновился сам' { (Get-Page "/devices/$device").Contains($version) } 150 | Out-Null
+    Wait-Until 'сервер обновлён и снова работает' { $p = Get-Process zontik-server -ErrorAction SilentlyContinue; $p -and $p.StartTime -gt $was -and (Invoke-WebRequest -UseBasicParsing "$base/login") } 60 | Out-Null
+    # Именно строка «Версия агента»: номер версии есть на странице и в подсказках
+    Wait-Until 'агент обновился сам' { (Get-Page "/devices/$device") -match ('Версия агента</dt><dd>' + [regex]::Escape($version) + '<') } 150 | Out-Null
+    Start-Sleep 3
     Save-Window $c.Window 'server-update'
+    if (-not $fresh) {
+        # Обновились со старой версии: окна уже новые, со значком и окном по щелчку
+        (New-Object -ComObject Shell.Application).MinimizeAll()
+        Wait-Until 'после обновления окна запущены' { Get-UI } 40 | Out-Null
+        Wait-Until 'подсказка про значок после обновления' { [Probe]::FindForm((Get-UI).ProcessId) } 40 | Out-Null
+        Wait-Until 'подсказка ушла сама' { -not [Probe]::FindForm((Get-UI).ProcessId) } 40 | Out-Null
+        $icon = Wait-Until 'значок после обновления' { Find-Tray } 15
+        if ($icon) {
+            [Probe]::Click($icon[0], $icon[1], $false) | Out-Null
+            Wait-Until 'окно значка после обновления' { [Probe]::FindForm((Get-UI).ProcessId) } 10 | Out-Null
+            Start-Sleep 1
+            [Probe]::Corner(520, 360, "$Out\tray-after-update.png") | Out-Null
+            [Probe]::Chord([byte[]]@(0x1B)) | Out-Null
+        }
+        Test-Step 'после обновления панель знает, когда компьютер включён' ((Get-Page "/devices/$device") -match 'Сегодня работал')
+        [Probe]::Open($c.Window) | Out-Null
+    }
     Test-Step 'данные и вход сохранились' ((Get-Page '/').Contains('Компьютер Пети'))
     # Как браузер по http://IP: без Sec-Fetch-Site, зато с Origin. Саму панель в браузере проходит panel.mjs
     $policy = (Invoke-WebRequest -UseBasicParsing "$base/login").Headers['Referrer-Policy']
@@ -213,16 +277,25 @@ try {
     Send-Command $c 'cd ..\child'
     Install-Child $c 'агент подключён после установки заново'
 
-    # Как делают руками: остановили службу и удалили папки
+    # Компьютер удалили из панели, а Zontik на нём остался: та же команда подключает заново
+    $old = [regex]::Match((Get-Page '/'), '/devices/([\w-]+)"').Groups[1].Value
+    Test-Step 'удаление переспрашивает' ((Get-Page "/devices/$old/delete").Contains('Да, удалить') -and (Get-Page '/').Contains($old))
+    Send-Form "/devices/$old/delete" @{} | Out-Null
+    $pid0 = (Get-Process zontik-launcher).Id
+    Install-Child $c 'удалённый из панели компьютер подключён заново' 'Компьютер Пети 2'
+    Start-Sleep 2
+    Save-Window $c.Window 'child-again'
+    Test-Step 'служба при этом перезапущена, а не переустановлена' ((Get-Process zontik-launcher).Id -ne $pid0 -and (Get-Service Zontik).StartType -eq 'Automatic')
+
+    # Как делают руками: остановили службу и удалили папки. Установка убирает остатки сама
     Stop-Service Zontik; Start-Sleep 2; Get-Process zontik-* | Where-Object Name -ne 'zontik-server' | Stop-Process -Force
     Remove-Item -Recurse -Force 'C:\Program Files\Zontik'
-    Send-Command $c '.\zontik-launcher.exe uninstall'
-    Wait-Until 'служба без папки убрана' $childGone 60 | Out-Null
-    Install-Child $c 'агент поставлен снова'
+    Install-Child $c 'установка поверх службы без папки' 'Компьютер Пети 3'
     Stop-Service Zontik; & sc.exe delete Zontik | Out-Null
     Wait-Until 'служба удалена руками, папка осталась' { -not (Get-Service Zontik -ErrorAction SilentlyContinue) -and (Test-Path 'C:\Program Files\Zontik') } 20 | Out-Null
+    Install-Child $c 'установка поверх папки без службы' 'Компьютер Пети 4'
     Send-Command $c '.\zontik-launcher.exe uninstall'
-    Wait-Until 'папка без службы убрана' $childGone 60 | Out-Null
+    Wait-Until 'агент удалён и после этого' $childGone 60 | Out-Null
     Stop-ScheduledTask 'Zontik Server'; Get-Process zontik-server -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
     Remove-Item -Recurse -Force 'C:\Program Files\Zontik Server'
     Send-Command $c 'cd ..\server'
@@ -243,6 +316,11 @@ try {
     Wait-Until 'порт сменился, пароль прежний' { (Read-Answer (Invoke-WebRequest -UseBasicParsing -Method Post -Body @{ password = '20292029' } 'http://192.168.1.50:8092/login' -SessionVariable other)).Contains('Компьютер Пети') } 60 | Out-Null
     Start-Sleep 2
     Save-Window $c.Window 'server-moved'
+    # Адрес сменился: компьютер ребёнка подключается заново той же командой, без удаления
+    $base = 'http://192.168.1.50:8092'
+    Send-Form '/login' @{ password = '20292029' } | Out-Null
+    Send-Command $c 'cd ..\child'
+    Install-Child $c 'после смены порта подключён заново' 'Компьютер Пети 5'
 } catch {
     Test-Step 'сценарий дошёл до конца' $false ("$_ " + $_.InvocationInfo.PositionMessage)
     [Probe]::Shot("$Out\failure.png") | Out-Null

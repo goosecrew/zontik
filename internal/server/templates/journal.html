@@ -6,7 +6,7 @@
   {{range .Days}}
   <details class="day">
     <summary><span class="grow"><strong>{{.User}}</strong>, {{.Title}}{{if $.ManyDevices}} <small>{{.Device}}</small>{{end}}</span><strong>{{span .Total}}</strong></summary>
-    <p class="note">{{if .Extra}}По продлению {{span .Extra}}. {{end}}Простой {{span .Idle}}.</p>
+    <p class="note">{{if .Extra}}По продлению {{span .Extra}}. {{end}}Простой {{span .Idle}}.{{if .Power}} Компьютер был включён {{span .Power}}.{{end}}</p>
     <ul class="list">
       {{range .Apps}}<li><span class="grow">{{.Name}}</span><span>{{span .Seconds}}</span></li>
       {{else}}<li>Программы не замечены.</li>{{end}}
@@ -26,12 +26,5 @@
   </div>
   <p class="download"><a href="/journal/events.csv?period={{.Period.Key}}" download>Скачать события в CSV</a></p>
 </section>
-<section class="card">
-  <h2>Срок хранения</h2>
-  <p class="note">Всё, что старше, удаляется само. Если уменьшить срок, лишние записи пропадут сразу.</p>
-  <form method="post" action="/journal/keep" class="inline keep" data-confirm="Записи старше этого срока будут удалены без возможности вернуть. Сохранить?">
-    <label><input type="number" name="days" min="1" max="{{.Max}}" value="{{.Keep}}" required> дней</label>
-    <button class="quiet">Сохранить</button>
-  </form>
-</section>
+<p class="note">Журнал хранится {{.Keep}} дн. Срок меняется в <a href="/settings#journal">настройках</a>.</p>
 {{end}}

@@ -14,6 +14,16 @@ import (
 	"github.com/goosecrew/zontik/internal/protocol"
 )
 
+// StatusError: сервер ответил отказом.
+type StatusError struct {
+	Code int
+	Text string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("сервер ответил %d: %s", e.Code, e.Text)
+}
+
 type Client struct {
 	Server string
 	Token  string
@@ -69,7 +79,7 @@ func (c Client) do(ctx context.Context, method, path string, body io.Reader) (*h
 	if resp.StatusCode != http.StatusOK {
 		defer resp.Body.Close()
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
-		return nil, fmt.Errorf("сервер ответил %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		return nil, &StatusError{resp.StatusCode, strings.TrimSpace(string(msg))}
 	}
 	return resp, nil
 }

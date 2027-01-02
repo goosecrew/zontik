@@ -8,6 +8,7 @@ using System.Windows.Forms;
 class Ask
 {
     public string Code = "", App = "", Until = ""; // App пуст: продлить весь компьютер
+    public string Sid = ""; // кому продлить, если просит родитель из своей учётной записи
     public int Minutes;
     public bool Limit;
 }
@@ -30,6 +31,8 @@ class CodeBox : TableLayoutPanel
     int minutes = 30;
     DateTime until;
     string app = "";
+    // Target: кому продлить, когда окно открыто в учётной записи родителя.
+    public string Target = "";
 
     public CodeBox(Submit submit)
     {
@@ -41,7 +44,7 @@ class CodeBox : TableLayoutPanel
         BackColor = Color.Transparent;
         int width = Theme.Px(376);
 
-        Controls.Add(Theme.Label("Родительский код", 10, FontStyle.Regular, Theme.Muted));
+        Controls.Add(Theme.Label("Код родителя или одноразовый", 10, FontStyle.Regular, Theme.Muted));
         code.Font = Theme.Font(16, FontStyle.Regular);
         code.BackColor = Theme.Back;
         code.ForeColor = Theme.Text;
@@ -49,8 +52,8 @@ class CodeBox : TableLayoutPanel
         code.UseSystemPasswordChar = true;
         code.MaxLength = 64;
         code.Width = width;
-        code.Margin = new Padding(0, Theme.Px(6), 0, Theme.Px(14));
-        code.AccessibleName = "Родительский код";
+        code.Margin = new Padding(0, Theme.Px(6), 0, Theme.Px(6));
+        code.AccessibleName = "Код родителя или одноразовый";
         code.KeyDown += delegate(object o, KeyEventArgs e)
         {
             if (e.KeyCode != Keys.Enter) return;
@@ -58,6 +61,10 @@ class CodeBox : TableLayoutPanel
             Send();
         };
         Controls.Add(code);
+        Label once = Theme.Label("У одноразового кода время своё, выбирать его не нужно.", 9, FontStyle.Regular, Theme.Muted);
+        once.MaximumSize = new Size(width, 0);
+        once.Margin = new Padding(0, 0, 0, Theme.Px(12));
+        Controls.Add(once);
 
         kind.Width = width;
         kind.Margin = new Padding(0, 0, 0, Theme.Px(14));
@@ -144,6 +151,7 @@ class CodeBox : TableLayoutPanel
         Ask a = new Ask();
         a.Code = code.Text;
         a.App = app;
+        a.Sid = Target;
         if (kind.SelectedIndex == ToHour) a.Until = until.ToString("HH:mm", CultureInfo.InvariantCulture);
         else a.Minutes = minutes;
         a.Limit = kind.SelectedIndex == ToLimit;
@@ -183,7 +191,8 @@ class CodeForm : Form
 {
     public readonly CodeBox Code;
 
-    public CodeForm(Submit submit, List<AppItem> apps, bool offscreen)
+    // users задан, когда окно открыто у родителя: он выбирает, кому продлить.
+    public CodeForm(Submit submit, List<AppItem> apps, List<UserItem> users, bool offscreen)
     {
         Text = "Zontik: продлить время";
         BackColor = Theme.Card;
@@ -192,13 +201,25 @@ class CodeForm : Form
         AutoSize = true;
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
         Padding = new Padding(Theme.Px(24));
-        Icon = Theme.TrayIcon(Theme.Accent, 32);
+        Icon = Theme.TrayIcon(Theme.Accent, 32, "");
         StartPosition = offscreen ? FormStartPosition.Manual : FormStartPosition.CenterScreen;
         if (offscreen) Location = new Point(-32000, -32000);
         TableLayoutPanel col = Theme.Column();
         col.Location = new Point(Theme.Px(24), Theme.Px(20));
         Code = new CodeBox(submit);
-        if (apps.Count > 0)
+        if (users != null)
+        {
+            ComboBox who = Theme.Combo();
+            who.Width = Theme.Px(376);
+            who.Margin = new Padding(0, Theme.Px(6), 0, Theme.Px(14));
+            who.AccessibleName = "Кому продлить";
+            foreach (UserItem u in users) who.Items.Add(u);
+            who.SelectedIndexChanged += delegate { Code.Target = ((UserItem)who.SelectedItem).Sid; };
+            if (users.Count > 0) who.SelectedIndex = 0;
+            col.Controls.Add(Theme.Label("Кому продлить", 10, FontStyle.Regular, Theme.Muted));
+            col.Controls.Add(who);
+        }
+        else if (apps.Count > 0)
         {
             ComboBox what = Theme.Combo();
             what.Width = Theme.Px(376);

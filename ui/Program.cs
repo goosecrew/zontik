@@ -106,8 +106,8 @@ static class Program
         game.Limit = true;
         game.Kind = "limit";
         Save(new Toast(game.Name, "Лимит исчерпан, 10 минут на завершение", true), Path.Combine(dir, "app-warn.png"));
-        Save(new CodeForm(delegate { }, new List<AppItem>(), true), Path.Combine(dir, "code.png"));
-        CodeForm choice = new CodeForm(delegate { }, new List<AppItem>(new AppItem[] { game }), true);
+        Save(new CodeForm(delegate { }, new List<AppItem>(), null, true), Path.Combine(dir, "code.png"));
+        CodeForm choice = new CodeForm(delegate { }, new List<AppItem>(new AppItem[] { game }), null, true);
         choice.Code.Choose(game);
         Save(choice, Path.Combine(dir, "code-app.png"));
         Save(new AppForm(game, "завтра в 04:00", true, true, delegate { }), Path.Combine(dir, "app-limit.png"));
@@ -115,15 +115,51 @@ static class Program
         game.Kind = "banned";
         Save(new AppForm(game, "", false, true, delegate { }), Path.Combine(dir, "app-banned.png"));
 
-        using (Bitmap b = new Bitmap(136, 40))
+        // Окно по щелчку на значке: у ребёнка и у родителя.
+        State kid = Sample("allowed");
+        kid.Remaining = 4800;
+        kid.Used = 2400;
+        kid.Limit = 7200;
+        AppItem mine = new AppItem();
+        mine.Name = "Minecraft Launcher";
+        mine.Kind = "allowed";
+        mine.Remaining = 1500;
+        game.Kind = "banned";
+        InfoForm info = new InfoForm(true, delegate { }, delegate { });
+        info.Fill(kid, new List<AppItem>(new AppItem[] { mine, game }));
+        Save(info, Path.Combine(dir, "info.png"));
+        State mom = new State();
+        mom.Parent = true;
+        mom.HasCode = true;
+        mom.Panel = "http://192.168.1.50:8080";
+        mom.Version = "0.2.0";
+        UserItem petya = new UserItem();
+        petya.Name = "petya";
+        petya.Kind = "allowed";
+        petya.Remaining = 4800;
+        petya.Present = true;
+        mom.Users.Add(petya);
+        InfoForm parent = new InfoForm(true, delegate { }, delegate { });
+        parent.Fill(mom, new List<AppItem>());
+        Save(parent, Path.Combine(dir, "info-parent.png"));
+        Save(new CodeForm(delegate { }, new List<AppItem>(), mom.Users, true), Path.Combine(dir, "code-parent.png"));
+        Save(new Toast("Zontik считает время", "Сколько осталось, видно на значке в трее, справа внизу. Если его не видно, он за стрелкой «^».", true), Path.Combine(dir, "hello.png"));
+
+        // Значки: как в трее при масштабе 100, 125 и 150 процентов, и крупно.
+        string[] marks = new string[] { "", "95", "45", "7", "0", "2ч", "11ч", "" };
+        using (Bitmap b = new Bitmap(8 * 44 + 8, 4 * 44))
         using (Graphics g = Graphics.FromImage(b))
         {
             g.Clear(Color.FromArgb(32, 32, 32));
-            int x = 8;
-            foreach (Color c in new Color[] { Theme.Accent, Theme.Danger, Theme.Muted })
+            int y = 8;
+            foreach (int size in new int[] { 16, 20, 24, 32 })
             {
-                using (Icon icon = Theme.TrayIcon(c, 24)) g.DrawIcon(icon, x, 8);
-                x += 44;
+                for (int i = 0; i < marks.Length; i++)
+                {
+                    Color c = i == 3 || i == 4 || i == 7 ? Theme.Danger : Theme.Accent;
+                    using (Icon icon = Theme.TrayIcon(c, size, marks[i])) g.DrawIcon(icon, 8 + i * 44, y);
+                }
+                y += 44;
             }
             b.Save(Path.Combine(dir, "tray.png"));
         }

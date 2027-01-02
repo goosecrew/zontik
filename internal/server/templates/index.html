@@ -1,5 +1,6 @@
 {{define "content"}}
 <h1>Компьютеры</h1>
+{{if not .HasChildCode}}<p class="card accent">Родительский код ещё не задан: без него время на компьютере ребёнка не продлить. <a href="/settings#code">Задать в настройках</a></p>{{end}}
 {{if .Code}}
 <section class="card accent">
   <h2>Подключение: {{.Name}}</h2>
@@ -7,6 +8,7 @@
   <p class="code">{{.Code}}</p>
   <p>На компьютере ребёнка откройте PowerShell от имени администратора в папке с <code>zontik-launcher.exe</code> и выполните:</p>
   <pre>.\zontik-launcher.exe install -server {{.BaseURL}} -code {{.Code}}{{if .Insecure}} -insecure{{end}}</pre>
+  <p class="note">Если Zontik на этом компьютере уже стоит, удалять его не нужно: та же команда подключит его к панели заново.</p>
 </section>
 {{end}}
 <div id="devices" data-live>
@@ -24,14 +26,6 @@
   <form method="post" action="/devices" class="inline">
     <input name="name" maxlength="60" placeholder="Например, компьютер Пети" aria-label="Название компьютера" required>
     <button>Получить код</button>
-  </form>
-</section>
-<section class="card">
-  <h2>Родительский код</h2>
-  <p class="note">{{if .HasChildCode}}Код задан.{{else}}<strong>Код ещё не задан.</strong>{{end}} Его вводят на компьютере ребёнка, чтобы продлить время. Лучше, если он отличается от пароля панели: набирать его придётся при ребёнке.</p>
-  <form method="post" action="/code" class="inline">
-    <input type="password" name="code" minlength="6" maxlength="64" autocomplete="new-password" placeholder="Не короче 6 символов" aria-label="Новый код" required>
-    <button>{{if .HasChildCode}}Сменить{{else}}Задать{{end}}</button>
   </form>
 </section>
 <p class="note">Последний релиз агента: {{or .Latest "нет"}}</p>

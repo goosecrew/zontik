@@ -137,7 +137,8 @@ try {
     }
     if ($old -and -not $fresh -and $old.Url -ne $url) {
         Write-Host "Адрес панели сменился, раньше был $($old.Url). Уже подключённые компьютеры" -ForegroundColor Yellow
-        Write-Host 'ребёнка его не узнают: удалите на них Zontik и подключите заново.' -ForegroundColor Yellow
+        Write-Host 'ребёнка его не узнают. Получите для каждого в панели новый код подключения и' -ForegroundColor Yellow
+        Write-Host 'выполните на нём команду из панели: удалять Zontik для этого не нужно.' -ForegroundColor Yellow
     }
     Write-Host "Готово. Панель: $url" -ForegroundColor Green
 } catch {

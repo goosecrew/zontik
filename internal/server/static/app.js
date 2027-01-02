@@ -23,3 +23,6 @@ async function refresh() {
   }
 }
 if (document.querySelector("[data-live]")) setInterval(refresh, 5000);
+
+// Показанный пароль или код не остаётся на экране надолго.
+if (document.querySelector(".secret")) setTimeout(() => location.assign("/settings"), 60000);

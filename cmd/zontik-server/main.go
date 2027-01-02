@@ -18,7 +18,9 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/goosecrew/zontik/internal/rotlog"
 	"github.com/goosecrew/zontik/internal/server"
+	"github.com/goosecrew/zontik/internal/version"
 )
 
 func main() {
@@ -41,8 +43,8 @@ func run(args []string) error {
 	logPath := fs.String("log", "", "файл журнала сервера, без него пишет на экран")
 	fs.Parse(args)
 	if *logPath != "" {
-		f, err := os.OpenFile(*logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-		if err != nil {
+		f := &rotlog.File{Path: *logPath}
+		if _, err := f.Write(nil); err != nil { // сразу видно, если писать некуда
 			return err
 		}
 		defer f.Close()
@@ -93,7 +95,7 @@ func run(args []string) error {
 		defer cancel()
 		srv.Shutdown(shutdown)
 	}()
-	log.Printf("слушаю %s, панель: %s", *addr, *baseURL)
+	log.Printf("сервер %s слушает %s, панель: %s", version.Version, *addr, *baseURL)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

@@ -3,6 +3,9 @@
 //
 // Обмен идёт строками JSON. Окна ничего не решают: код проверяет агент, а время
 // считается одинаково, запущены они или нет.
+//
+// Окна запускаются в каждом сеансе. Тому, кто под контролем, они показывают его
+// время, остальным (родителю) сводку по всем и связь с панелью.
 package desktop
 
 import (
@@ -44,6 +47,11 @@ type message struct {
 	Minutes   int         `json:"minutes,omitempty"`
 	OK        bool        `json:"ok,omitempty"`
 	Error     string      `json:"error,omitempty"`
+	// Note: что именно продлено, для ответа на код.
+	Note string `json:"note,omitempty"`
+	// Used и Limit: потрачено за сегодня и дневной лимит, секунды.
+	Used  int64 `json:"used,omitempty"`
+	Limit int64 `json:"limit,omitempty"`
 	// Apps: ограниченные программы, их можно продлить. Hide: закрытые сейчас, их
 	// окна надо сворачивать.
 	Apps []appItem `json:"apps,omitempty"`
@@ -51,6 +59,14 @@ type message struct {
 	// App и Name: о какой программе речь в app_warn и block.
 	App  string `json:"app,omitempty"`
 	Name string `json:"name,omitempty"`
+
+	// Parent: учётная запись без контроля. Ей показывают всех, кто под контролем
+	// (Users), связь с панелью (Link, пусто: в порядке) и адрес панели.
+	Parent  bool       `json:"parent,omitempty"`
+	Users   []userItem `json:"users,omitempty"`
+	Link    string     `json:"link,omitempty"`
+	Panel   string     `json:"panel,omitempty"`
+	Version string     `json:"version,omitempty"`
 }
 
 type appItem struct {
@@ -59,6 +75,16 @@ type appItem struct {
 	State rules.State `json:"state"`
 	// Limit: можно прибавить к дневному лимиту.
 	Limit bool `json:"limit,omitempty"`
+	// Remaining: сколько осталось, секунды, -1: без ограничений.
+	Remaining int64 `json:"remaining,omitempty"`
+}
+
+type userItem struct {
+	SID       string      `json:"sid"`
+	Name      string      `json:"name"`
+	State     rules.State `json:"state"`
+	Remaining int64       `json:"remaining,omitempty"`
+	Present   bool        `json:"present,omitempty"`
 }
 
 type request struct {
@@ -68,6 +94,8 @@ type request struct {
 	// App: программа на переднем плане или та, которую продлевают.
 	App  string `json:"app"`
 	Name string `json:"name"`
+	// SID: кому продлить. Учитывается только от того, кто сам не под контролем.
+	SID string `json:"sid"`
 	rules.Grant
 }
 
@@ -84,6 +112,7 @@ type screen struct {
 
 	app, appName string // программа на переднем плане, свежесть как у idle
 	told         map[string]rules.State
+	pinned       bool // про значок на панели задач уже спрашивали
 
 	launching bool
 	nextTry   time.Time
@@ -96,6 +125,8 @@ type Manager struct {
 	keeper *timekeeper.Keeper
 	log    *slog.Logger
 	launch Launcher
+	// Panel и Version показываются родителю в окне значка.
+	Panel, Version string
 
 	mu      sync.Mutex
 	closed  bool
@@ -139,14 +170,10 @@ func (m *Manager) Update(now time.Time, list []session.Session) {
 	}
 	for _, s := range list {
 		sc := m.screens[s.ID]
-		view, managed := m.keeper.View(s.SID, now)
-		if sc != nil && (!managed || sc.sid != s.SID) {
+		if sc != nil && sc.sid != s.SID {
 			sc.close()
 			delete(m.screens, s.ID)
 			sc = nil
-		}
-		if !managed {
-			continue
 		}
 		if sc == nil {
 			sc = &screen{sid: s.SID, left: rules.Unlimited, told: map[string]rules.State{}}
@@ -159,7 +186,19 @@ func (m *Manager) Update(now time.Time, list []session.Session) {
 			}
 			continue
 		}
-		msg := message{Type: "state", State: view.State, Remaining: -1, HasCode: view.HasCode}
+		view, managed := m.keeper.View(s.SID, now)
+		if !managed {
+			sc.send(m.overview(now))
+			sc.left = rules.Unlimited
+			continue
+		}
+		if !sc.pinned {
+			if sc.pinned = true; m.keeper.PinTray(s.SID, now) {
+				sc.send(message{Type: "show_tray"})
+			}
+		}
+		msg := message{Type: "state", State: view.State, Remaining: -1, HasCode: view.HasCode,
+			Used: int64(view.Used / time.Second), Limit: int64(view.Limit / time.Second)}
 		if view.Remaining != rules.Unlimited {
 			msg.Remaining = int64(view.Remaining / time.Second)
 		}
@@ -167,7 +206,7 @@ func (m *Manager) Update(now time.Time, list []session.Session) {
 			msg.Opens = opensText(now, view.Opens)
 		}
 		for _, a := range view.Apps {
-			msg.Apps = append(msg.Apps, appItem{a.Path, a.Name, a.State, a.Limit})
+			msg.Apps = append(msg.Apps, appItem{a.Path, a.Name, a.State, a.Limit, seconds(a.Remaining)})
 			if a.State.Blocked() {
 				msg.Hide = append(msg.Hide, a.Path)
 			}
@@ -179,6 +218,23 @@ func (m *Manager) Update(now time.Time, list []session.Session) {
 		sc.left = view.Remaining
 		sc.checkApp(view, now)
 	}
+}
+
+// overview: сводка для того, кто сам не под контролем.
+func (m *Manager) overview(now time.Time) message {
+	o := m.keeper.Overview(now)
+	msg := message{Type: "state", Parent: true, Remaining: -1, HasCode: o.HasCode, Link: o.Link, Panel: m.Panel, Version: m.Version}
+	for _, u := range o.Users {
+		msg.Users = append(msg.Users, userItem{u.SID, u.Name, u.State, seconds(u.Remaining), u.Present})
+	}
+	return msg
+}
+
+func seconds(d time.Duration) int64 {
+	if d == rules.Unlimited {
+		return -1
+	}
+	return int64(d / time.Second)
 }
 
 // checkApp предупреждает о конце времени программы на переднем плане и велит
@@ -268,9 +324,13 @@ func (m *Manager) start(s session.Session, sc *screen) {
 	}
 	m.log.Info("окна запущены", "user", s.Name)
 	sc.failures, sc.crashed = 0, false
-	sc.conn, sc.started, sc.out = conn, now, make(chan message, 16)
+	sc.conn, sc.started, sc.out, sc.pinned = conn, now, make(chan message, 16), false
 	go write(conn, sc.out)
 	go m.read(s, sc, conn, sc.out)
+	if m.keeper.Welcome(s.SID, s.Name, now) {
+		_, managed := m.keeper.View(s.SID, now)
+		sc.send(message{Type: "hello", Parent: !managed})
+	}
 }
 
 func (sc *screen) retry(now time.Time) {
@@ -313,9 +373,15 @@ func (m *Manager) read(s session.Session, sc *screen, conn io.ReadWriteCloser, o
 			}
 			m.mu.Unlock()
 		case "code":
-			// Кому продлить, определяет сеанс, а не сообщение.
+			// Тому, кто под контролем, продлевается только его собственное время,
+			// что бы ни было в сообщении. Родитель выбирает, кому.
+			now, target := time.Now(), s.SID
+			if _, managed := m.keeper.View(s.SID, now); !managed {
+				target, r.App = r.SID, ""
+			}
 			answer := message{Type: "result", OK: true}
-			if err := m.keeper.UnlockWithCode(s.SID, r.Code, r.App, r.Grant, time.Now()); err != nil {
+			note, err := m.keeper.UnlockWithCode(target, r.Code, r.App, r.Grant, now)
+			if answer.Note = note; err != nil {
 				answer.OK, answer.Error = false, err.Error()
 			}
 			m.mu.Lock()

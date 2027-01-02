@@ -1,9 +1,11 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 static class Theme
 {
@@ -98,6 +100,24 @@ static class Theme
         return n + " " + w;
     }
 
+    // Span: длительность словами, «1 ч 20 мин».
+    public static string Span(int seconds)
+    {
+        if (seconds < 60) return "меньше минуты";
+        int h = seconds / 3600, m = seconds % 3600 / 60;
+        string text = h > 0 ? h + " ч" : "";
+        if (m > 0) text += (text == "" ? "" : " ") + m + " мин";
+        return text;
+    }
+
+    // Badge: что написать на значке в трее. До 100 минут это минуты, дальше часы.
+    public static string Badge(int seconds)
+    {
+        if (seconds < 0) return "";
+        int m = seconds / 60;
+        return m < 100 ? m.ToString() : (m / 60) + "ч";
+    }
+
     public static void Umbrella(Graphics g, RectangleF r, Color color)
     {
         g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -113,11 +133,50 @@ static class Theme
         }
     }
 
-    public static Icon TrayIcon(Color color, int size)
+    // Number рисует плашку с числом: цифры на значке 16 на 16 читаются, только если
+    // занимают его целиком.
+    static void Number(Graphics g, int size, Color color, string text)
+    {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        float r = size * 0.22f, w = size - 1;
+        using (GraphicsPath p = new GraphicsPath())
+        {
+            p.AddArc(0, 0, r * 2, r * 2, 180, 90);
+            p.AddArc(w - r * 2, 0, r * 2, r * 2, 270, 90);
+            p.AddArc(w - r * 2, w - r * 2, r * 2, r * 2, 0, 90);
+            p.AddArc(0, w - r * 2, r * 2, r * 2, 90, 90);
+            p.CloseFigure();
+            using (Brush b = new SolidBrush(color)) g.FillPath(b, p);
+        }
+        using (StringFormat f = new StringFormat(StringFormat.GenericTypographic))
+        {
+            f.Alignment = StringAlignment.Center;
+            f.LineAlignment = StringAlignment.Center;
+            f.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.NoClip;
+            // Шрифт уменьшается, пока число не поместится по ширине.
+            for (float px = size * 0.86f; ; px -= 0.5f)
+            {
+                using (Font font = new Font("Segoe UI", px, FontStyle.Bold, GraphicsUnit.Pixel))
+                {
+                    if (px > 6 && g.MeasureString(text, font, 1000, f).Width > size - 1.5f) continue;
+                    using (Brush b = new SolidBrush(Back)) g.DrawString(text, font, b, new RectangleF(0, -size * 0.03f, size, size), f);
+                    return;
+                }
+            }
+        }
+    }
+
+    // TrayIcon: зонтик или, если задан text, плашка с числом.
+    public static Icon TrayIcon(Color color, int size, string text)
     {
         using (Bitmap b = new Bitmap(size, size))
         {
-            using (Graphics g = Graphics.FromImage(b)) Umbrella(g, new RectangleF(0, 0, size, size), color);
+            using (Graphics g = Graphics.FromImage(b))
+            {
+                if (string.IsNullOrEmpty(text)) Umbrella(g, new RectangleF(0, 0, size, size), color);
+                else Number(g, size, color, text);
+            }
             IntPtr h = b.GetHicon();
             try { using (Icon i = Icon.FromHandle(h)) return (Icon)i.Clone(); }
             finally { Native.DestroyIcon(h); }
@@ -171,6 +230,26 @@ static class Native
         if (h == IntPtr.Zero) return;
         SwitchDesktop(h);
         CloseDesktop(h);
+    }
+
+    // ShowTrayIcons включает в этой учётной записи показ всех значков у часов. Иначе
+    // Windows 10 прячет новый значок за стрелкой, и остатка времени не видно. Отдельно
+    // для одного значка такой настройки у Windows 10 нет. Панель задач читает её
+    // только при запуске, поэтому значок выйдет из-за стрелки со следующего входа в
+    // Windows: сообщения о смене настроек она не слушает, это проверено.
+    public static void ShowTrayIcons()
+    {
+        try
+        {
+            using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer", true))
+            {
+                if (k == null) return;
+                object v = k.GetValue("EnableAutoTray");
+                if (v is int && (int)v == 0) return;
+                k.SetValue("EnableAutoTray", 0, RegistryValueKind.DWord);
+            }
+        }
+        catch (Exception) { } // не вышло: значок останется за стрелкой, подсказка про неё уже была
     }
 
     [StructLayout(LayoutKind.Sequential)] struct LastInput { public uint Size, Time; }

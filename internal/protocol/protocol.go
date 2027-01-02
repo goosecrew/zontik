@@ -2,6 +2,9 @@
 package protocol
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+
 	"github.com/goosecrew/zontik/internal/rules"
 	"github.com/goosecrew/zontik/internal/signing"
 )
@@ -30,6 +33,50 @@ type SyncRequest struct {
 	Users   []UserReport    `json:"users,omitempty"`
 	Events  []AgentEvent    `json:"events,omitempty"`
 	Days    []DayReport     `json:"days,omitempty"`
+	// Power: когда компьютер включили и сколько он проработал.
+	Power *PowerReport `json:"power,omitempty"`
+	// Used: одноразовые коды, которые ввели на компьютере.
+	Used []UsedVoucher `json:"used,omitempty"`
+}
+
+// PowerReport: работа самого компьютера, кто бы за ним ни сидел.
+type PowerReport struct {
+	// Since: когда компьютер включили или он проснулся, время Unix.
+	Since int64 `json:"since"`
+	// Days: сегодняшний день и завершённые (Final), которых сервер ещё не принял.
+	Days []PowerDay `json:"days,omitempty"`
+}
+
+type PowerDay struct {
+	Day     string `json:"day"`
+	Seconds int64  `json:"seconds"`
+	Final   bool   `json:"final,omitempty"`
+}
+
+// Voucher: одноразовый код, который родитель создал в панели. Самого кода здесь
+// нет, только его хеш.
+type Voucher struct {
+	ID      int64  `json:"id"`
+	SID     string `json:"sid"`
+	Salt    string `json:"salt"`
+	Hash    string `json:"hash"`
+	Minutes int    `json:"minutes"`
+	// App: какой программе, пусто: всему компьютеру.
+	App string `json:"app,omitempty"`
+	// Expires: до какого времени код действует, время Unix.
+	Expires int64 `json:"expires"`
+}
+
+// VoucherHash считает хеш одноразового кода. Код короткий, поэтому хеш не тайна,
+// а только способ не хранить и не пересылать сам код.
+func VoucherHash(salt, code string) string {
+	h := sha256.Sum256([]byte(salt + ":" + code))
+	return hex.EncodeToString(h[:])
+}
+
+type UsedVoucher struct {
+	ID   int64 `json:"id"`
+	Time int64 `json:"time"`
 }
 
 // DayReport: время пользователя за один день. Текущий день приходит с каждым
@@ -104,6 +151,9 @@ type SyncResponse struct {
 	// CodeHash: bcrypt родительского кода, пусто, если код не задан. Имеет смысл
 	// только вместе с Rules.
 	CodeHash string `json:"code_hash,omitempty"`
+	// Vouchers: все действующие одноразовые коды. nil означает «сервер про них
+	// ничего не сказал».
+	Vouchers []Voucher `json:"vouchers"`
 }
 
 const (

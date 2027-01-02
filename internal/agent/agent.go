@@ -56,10 +56,11 @@ func (a *Agent) Run(ctx context.Context) error {
 	var results []protocol.CommandResult
 	poll, healthy, lastErr, staged := 10*time.Second, false, "", ""
 	for {
-		events, days := a.Time.Events(), a.Time.Days(time.Now())
+		events, days, power := a.Time.Events(), a.Time.Days(time.Now()), a.Time.Power()
 		resp, err := a.client.Sync(ctx, protocol.SyncRequest{
 			Version: a.Version, Hostname: hostname, OS: runtime.GOOS, Arch: runtime.GOARCH,
 			Blocked: a.blocked, Results: results, Users: a.Time.Report(time.Now()), Events: events, Days: days,
+			Power: &power, Used: a.Time.UsedVouchers(),
 		})
 		if ctx.Err() != nil {
 			return nil
@@ -70,16 +71,23 @@ func (a *Agent) Run(ctx context.Context) error {
 				a.Log.Warn("нет связи с сервером", "error", err)
 			}
 			lastErr = err.Error()
+			a.Time.SetLink(linkProblem(err))
 		} else {
 			if lastErr != "" {
 				a.Log.Info("связь восстановлена")
 				lastErr = ""
 			}
-			a.Time.Delivered(events, days, time.Now())
+			a.Time.SetLink("")
+			a.Time.Delivered(events, days, power.Days, time.Now())
 			if resp.Rules != nil {
 				err := errors.Join(a.Time.SetRules(resp.Rules, time.Now()), a.Time.SetCode(resp.CodeHash, time.Now()))
 				if err != nil {
 					a.Log.Error("не удалось сохранить правила", "error", err)
+				}
+			}
+			if resp.Vouchers != nil {
+				if err := a.Time.SetVouchers(resp.Vouchers, time.Now()); err != nil {
+					a.Log.Error("не удалось сохранить одноразовые коды", "error", err)
 				}
 			}
 			results = a.execute(resp.Commands)
@@ -104,6 +112,15 @@ func (a *Agent) Run(ctx context.Context) error {
 		case <-time.After(poll):
 		}
 	}
+}
+
+// linkProblem объясняет родителю, почему нет связи с панелью.
+func linkProblem(err error) string {
+	var status *client.StatusError
+	if errors.As(err, &status) && status.Code == 401 {
+		return "компьютер удалён из панели, подключите его заново"
+	}
+	return "нет связи с сервером"
 }
 
 func (a *Agent) execute(commands []protocol.Command) []protocol.CommandResult {

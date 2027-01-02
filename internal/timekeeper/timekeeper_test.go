@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,6 +51,12 @@ func (f *fixture) run(d time.Duration, sessions ...session.Session) {
 		f.now = f.now.Add(time.Second)
 		f.Tick(f.now, sessions)
 	}
+}
+
+// unlock вводит код, как это делают окна.
+func (f *fixture) unlock(sid, code, app string, g rules.Grant, now time.Time) error {
+	_, err := f.UnlockWithCode(sid, code, app, g, now)
+	return err
 }
 
 func (f *fixture) report(sid string) protocol.UserReport {
@@ -171,7 +178,7 @@ func TestCode(t *testing.T) {
 	if v, ok := f.View(petya, f.now); !ok || v.State != rules.Limit || v.HasCode || v.Opens.Hour() != 4 {
 		t.Fatalf("экран: %+v %v", v, ok)
 	}
-	if f.UnlockWithCode(petya, "", "", rules.Grant{Minutes: 30}, f.now) == nil {
+	if f.unlock(petya, "", "", rules.Grant{Minutes: 30}, f.now) == nil {
 		t.Fatal("пустой код подошёл, пока код не задан")
 	}
 	h, _ := bcrypt.GenerateFromPassword([]byte("246810"), bcrypt.MinCost)
@@ -180,22 +187,22 @@ func TestCode(t *testing.T) {
 	}
 
 	for range maxFails {
-		if f.UnlockWithCode(petya, "000000", "", rules.Grant{Minutes: 30}, f.now) == nil {
+		if f.unlock(petya, "000000", "", rules.Grant{Minutes: 30}, f.now) == nil {
 			t.Fatal("подошёл неверный код")
 		}
 	}
 	f.reopen() // перезапуск не сбрасывает паузу
-	if f.UnlockWithCode(petya, "246810", "", rules.Grant{Minutes: 30}, f.now) == nil {
+	if f.unlock(petya, "246810", "", rules.Grant{Minutes: 30}, f.now) == nil {
 		t.Fatal("код принят во время паузы")
 	}
 	f.now = f.now.Add(lockout)
-	if err := f.UnlockWithCode(petya, "246810", "", rules.Grant{Minutes: 30}, f.now); err != nil {
+	if err := f.unlock(petya, "246810", "", rules.Grant{Minutes: 30}, f.now); err != nil {
 		t.Fatal(err)
 	}
 	if v, _ := f.View(petya, f.now); v.State != rules.Extended || v.Remaining != 30*time.Minute {
 		t.Errorf("после кода: %+v", v)
 	}
-	if f.UnlockWithCode(parent, "246810", "", rules.Grant{Minutes: 30}, f.now) == nil {
+	if f.unlock(parent, "246810", "", rules.Grant{Minutes: 30}, f.now) == nil {
 		t.Error("продлено время пользователю без контроля")
 	}
 
@@ -204,7 +211,7 @@ func TestCode(t *testing.T) {
 		t.Fatalf("событий: %d", len(sent))
 	}
 	f.Event(f.now, "новое")
-	f.Delivered(sent, nil, f.now)
+	f.Delivered(sent, nil, nil, f.now)
 	f.reopen()
 	if left := f.Events(); len(left) != 1 || left[0].Text != "новое" || left[0].ID <= sent[len(sent)-1].ID {
 		t.Errorf("после отправки осталось %+v", left)
@@ -266,4 +273,81 @@ func TestLockFromPanel(t *testing.T) {
 	}
 	f.setLimit(0)
 	check("контроль выключали", rules.Allowed, false)
+}
+
+func voucher(id int64, sid, code string, minutes int, expires time.Time) protocol.Voucher {
+	return protocol.Voucher{ID: id, SID: sid, Salt: "s", Hash: protocol.VoucherHash("s", code), Minutes: minutes, Expires: expires.Unix()}
+}
+
+func TestOneTimeCode(t *testing.T) {
+	f := setup(t, 1)
+	child := session.Session{SID: petya, Name: "Петя"}
+	f.run(2*time.Minute, child)
+	if v, _ := f.View(petya, f.now); v.State != rules.Limit || v.HasCode {
+		t.Fatalf("до кода: %+v", v)
+	}
+	list := []protocol.Voucher{voucher(1, petya, "123456", 45, f.now.Add(time.Hour)), voucher(2, petya, "654321", 10, f.now.Add(-time.Minute)), voucher(3, parent, "111111", 30, f.now.Add(time.Hour))}
+	if err := f.SetVouchers(list, f.now); err != nil {
+		t.Fatal(err)
+	}
+	// Родительского кода нет, но поле для кода уже нужно.
+	if v, _ := f.View(petya, f.now); !v.HasCode {
+		t.Fatal("с одноразовым кодом поле не показано")
+	}
+	if err := f.unlock(petya, "654321", "", rules.Grant{Minutes: 30}, f.now); err == nil || !strings.Contains(err.Error(), "истёк") {
+		t.Errorf("просроченный код: %v", err)
+	}
+	if err := f.unlock(petya, "111111", "", rules.Grant{Minutes: 30}, f.now); err == nil || !strings.Contains(err.Error(), "Неверный код") {
+		t.Errorf("чужой код: %v", err)
+	}
+	// Время берётся из кода, а не из окна. Пробел, как в панели, не мешает.
+	note, err := f.UnlockWithCode(petya, " 123 456 ", "", rules.Grant{Minutes: 5}, f.now)
+	if err != nil || note != "Компьютер: продление на 45 мин" {
+		t.Fatalf("код: %q, %v", note, err)
+	}
+	if v, _ := f.View(petya, f.now); v.State != rules.Extended || v.Remaining != 45*time.Minute {
+		t.Errorf("после кода: %+v", v)
+	}
+	if e := f.Events(); e[len(e)-1].Text != "Петя: продление на 45 мин по одноразовому коду" {
+		t.Errorf("журнал: %q", e[len(e)-1].Text)
+	}
+	if f.unlock(petya, "123456", "", rules.Grant{Minutes: 5}, f.now) == nil {
+		t.Error("код сработал второй раз")
+	}
+
+	// Сервер ещё не знает, что код введён, и присылает его снова.
+	f.reopen()
+	if used := f.UsedVouchers(); len(used) != 1 || used[0].ID != 1 || used[0].Time != f.now.Unix() {
+		t.Fatalf("использованные: %+v", used)
+	}
+	f.SetVouchers(list, f.now)
+	if f.unlock(petya, "123456", "", rules.Grant{Minutes: 5}, f.now) == nil {
+		t.Error("код сработал после повторной доставки")
+	}
+	// Сервер узнал и перестал его присылать: помнить больше незачем.
+	f.SetVouchers(list[1:], f.now)
+	if used := f.UsedVouchers(); len(used) != 0 {
+		t.Errorf("использованные после ответа сервера: %+v", used)
+	}
+}
+
+func TestOverview(t *testing.T) {
+	f := setup(t, 60)
+	f.run(10*time.Minute, session.Session{SID: petya, Name: "Петя"}, session.Session{SID: parent, Name: "Папа"})
+	f.SetLink("нет связи с сервером")
+	o := f.Overview(f.now)
+	if len(o.Users) != 1 || o.Users[0].Name != "Петя" || o.Users[0].Remaining != 50*time.Minute+time.Second || !o.Users[0].Present || o.HasCode || o.Link == "" {
+		t.Errorf("сводка: %+v", o)
+	}
+	f.SetVouchers([]protocol.Voucher{voucher(1, petya, "123456", 30, f.now.Add(time.Hour))}, f.now)
+	if !f.Overview(f.now).HasCode {
+		t.Error("одноразовый код не учтён")
+	}
+	if !f.Welcome(parent, "Папа", f.now) || f.Welcome(parent, "Папа", f.now) {
+		t.Error("подсказка должна показаться один раз")
+	}
+	f.reopen()
+	if f.Welcome(parent, "Папа", f.now) {
+		t.Error("подсказка показана снова после перезапуска")
+	}
 }

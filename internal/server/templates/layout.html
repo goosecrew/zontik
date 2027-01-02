@@ -12,7 +12,7 @@
 <body>
 <header>
   <a class="brand" href="/"><img src="/static/icon.svg" alt="" width="28" height="28">Zontik</a>
-  {{if not .Anonymous}}<nav><a href="/">Компьютеры</a><a href="/journal">Журнал</a>
+  {{if not .Anonymous}}<nav><a href="/">Компьютеры</a><a href="/journal">Журнал</a><a href="/settings">Настройки</a>
   <form method="post" action="/logout"><button class="link">Выйти</button></form></nav>{{end}}
 </header>
 <main>{{template "content" .}}</main>

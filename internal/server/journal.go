@@ -33,7 +33,9 @@ type Event struct {
 type Day struct {
 	Date, Device, User  string
 	Active, Extra, Idle int64 // секунды
-	Apps                []DayApp
+	// Power: сколько в этот день проработал сам компьютер, 0: неизвестно.
+	Power int64
+	Apps  []DayApp
 
 	deviceID, sid string
 }
@@ -82,7 +84,10 @@ func (s *Store) purge() error {
 	if _, err := s.db.Exec(`DELETE FROM events WHERE created_at < ?`, edge.Unix()); err != nil {
 		return err
 	}
-	for _, table := range []string{"days", "app_days"} {
+	if _, err := s.db.Exec(`DELETE FROM vouchers WHERE max(expires_at, used_at, cancelled_at) < ?`, edge.Unix()); err != nil {
+		return err
+	}
+	for _, table := range []string{"days", "app_days", "power_days"} {
 		if _, err := s.db.Exec(`DELETE FROM `+table+` WHERE day < ?`, edge.Format(time.DateOnly)); err != nil {
 			return err
 		}
@@ -157,6 +162,59 @@ func (s *Store) SaveDays(deviceID string, days []protocol.DayReport) error {
 	return tx.Commit()
 }
 
+// SavePower записывает, когда компьютер включили и сколько он проработал по дням.
+func (s *Store) SavePower(deviceID string, p protocol.PowerReport) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var today protocol.PowerDay
+	for _, d := range p.Days {
+		if !d.Final {
+			today = d
+		}
+		if d.Seconds == 0 {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO power_days (device_id, day, seconds) VALUES (?, ?, ?)
+			ON CONFLICT(device_id, day) DO UPDATE SET seconds = max(seconds, excluded.seconds)`, deviceID, d.Day, d.Seconds); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE devices SET power_since = ?, power_day = ?, power_today = ? WHERE id = ?`, p.Since, today.Day, today.Seconds, deviceID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// PowerDay: сколько компьютер проработал за день.
+type PowerDay struct {
+	Date, Device string
+	Seconds      int64
+
+	deviceID string
+}
+
+// PowerDays возвращает работу компьютеров по дням начиная с дня since, новые сверху.
+func (s *Store) PowerDays(since string) ([]PowerDay, error) {
+	rows, err := s.db.Query(`SELECT p.device_id, p.day, v.name, p.seconds FROM power_days p JOIN devices v ON v.id = p.device_id
+		WHERE p.day >= ? ORDER BY p.day DESC, v.name, p.device_id`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PowerDay
+	for rows.Next() {
+		var d PowerDay
+		if err := rows.Scan(&d.deviceID, &d.Date, &d.Device, &d.Seconds); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
 // Events возвращает записи начиная с since, новые сверху. limit 0: все.
 func (s *Store) Events(since int64, limit int) ([]Event, error) {
 	if limit == 0 {
@@ -217,7 +275,22 @@ func (s *Store) Days(since string) ([]Day, error) {
 			out[i].Apps = append(out[i].Apps, a)
 		}
 	}
-	return out, apps.Err()
+	if err := apps.Err(); err != nil {
+		return nil, err
+	}
+	apps.Close()
+	power, err := s.PowerDays(since)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		for _, p := range power {
+			if p.deviceID == out[i].deviceID && p.Date == out[i].Date {
+				out[i].Power = p.Seconds
+			}
+		}
+	}
+	return out, nil
 }
 
 // --- обмен с агентом
@@ -252,6 +325,26 @@ func (s *Server) cleanDays(days []protocol.DayReport, known []User) []protocol.D
 		out = append(out, d)
 	}
 	return out
+}
+
+// cleanPower отбрасывает из отчёта о работе компьютера невозможное.
+func (s *Server) cleanPower(p protocol.PowerReport) protocol.PowerReport {
+	now := s.store.now()
+	if p.Since > now.Add(time.Hour).Unix() || p.Since < now.AddDate(-1, 0, 0).Unix() {
+		p.Since = 0
+	}
+	latest := now.AddDate(0, 0, 2).Format(time.DateOnly)
+	var days []protocol.PowerDay
+	for _, d := range p.Days {
+		t, err := time.Parse(time.DateOnly, d.Day)
+		if err != nil || t.Format(time.DateOnly) > latest || len(days) >= maxDayReports {
+			continue
+		}
+		d.Seconds = min(max(d.Seconds, 0), maxDaySeconds)
+		days = append(days, d)
+	}
+	p.Days = days
+	return p
 }
 
 // --- страница
@@ -332,7 +425,7 @@ func (s *Server) saveKeepDays(w http.ResponseWriter, r *http.Request) {
 		}
 		s.event("веб", "", fmt.Sprintf("Срок хранения журнала: %d дн. → %d дн.", old, days))
 	}
-	http.Redirect(w, r, "/journal", http.StatusSeeOther)
+	http.Redirect(w, r, "/settings#journal", http.StatusSeeOther)
 }
 
 // --- выгрузка
@@ -373,6 +466,18 @@ func (s *Server) timeCSV(w http.ResponseWriter, r *http.Request) {
 		for _, a := range d.Apps {
 			add("Программа", a.Name, a.Seconds, a.Path)
 		}
+	}
+	power, err := s.store.PowerDays(day)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	for _, d := range power {
+		date := d.Date
+		if t, err := time.Parse(time.DateOnly, d.Date); err == nil {
+			date = t.Format("02.01.2006")
+		}
+		rows = append(rows, []string{date, d.Device, "", "Компьютер включён", "", clockSpan(d.Seconds), ""})
 	}
 	s.sendCSV(w, "time", p, rows)
 }

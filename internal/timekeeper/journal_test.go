@@ -17,7 +17,7 @@ func (f *fixture) news() []string {
 	for _, e := range sent {
 		out = append(out, time.Unix(e.Time, 0).Format("15:04:05 ")+e.Text)
 	}
-	f.Delivered(sent, nil, f.now)
+	f.Delivered(sent, nil, nil, f.now)
 	return out
 }
 
@@ -56,7 +56,8 @@ func TestSignInAndOut(t *testing.T) {
 	f.now = f.now.Add(time.Hour)
 	s.Logon = 200
 	f.run(time.Second, s)
-	f.wantNews("12:05:10 Петя: выход из Windows или смена пользователя", "13:05:11 Петя: вход в Windows")
+	f.wantNews("12:05:10 Компьютер выключен или уснул, работал 5 мин", "13:05:11 Компьютер включён",
+		"12:05:10 Петя: выход из Windows или смена пользователя", "13:05:11 Петя: вход в Windows")
 }
 
 func TestStoppingZontikIsNoticed(t *testing.T) {
@@ -122,7 +123,7 @@ func TestDaysAreKeptUntilDelivered(t *testing.T) {
 		t.Errorf("новый день: %+v", days[2])
 	}
 
-	f.Delivered(nil, days, f.now)
+	f.Delivered(nil, days, nil, f.now)
 	f.reopen()
 	if left := f.Days(f.now); len(left) != 1 || left[0].Final || left[0].ActiveSeconds != 29 {
 		t.Errorf("после доставки: %+v", left)
@@ -148,7 +149,7 @@ func TestLongOfflineIsSentInParts(t *testing.T) {
 			break
 		}
 		total += len(days) - 1
-		f.Delivered(nil, days, f.now)
+		f.Delivered(nil, days, nil, f.now)
 	}
 	if total != maxPast {
 		t.Errorf("доставлено %d дней", total)
@@ -160,5 +161,62 @@ func TestStateNamesCoverComputerStates(t *testing.T) {
 		if strings.TrimSpace(rules.StateNames[s]) == "" {
 			t.Errorf("нет названия для %q", s)
 		}
+	}
+}
+
+func TestPower(t *testing.T) {
+	f := setup(t, 0)
+	s := session.Session{SID: petya, Name: "Петя", Logon: 100}
+	f.run(10*time.Minute, s)
+	f.news()
+	p := f.Power()
+	if p.Since != noon.Add(time.Second).Unix() || len(p.Days) != 1 || p.Days[0].Day != "2026-12-29" || p.Days[0].Seconds != 599 || p.Days[0].Final {
+		t.Fatalf("работа компьютера: %+v", p)
+	}
+
+	// Агент обновился: компьютер при этом не выключали.
+	f.data.Running = false
+	f.save(f.now)
+	f.reopen()
+	f.now = f.now.Add(20 * time.Second)
+	f.run(time.Minute, s)
+	if p := f.Power(); p.Since != noon.Add(time.Second).Unix() || p.Days[0].Seconds != 679 {
+		t.Errorf("после перезапуска агента: %+v", p)
+	}
+	f.wantNews()
+
+	// Сон: замеров не было час.
+	f.now = f.now.Add(time.Hour)
+	f.run(time.Minute, s)
+	f.wantNews("12:11:20 Компьютер выключен или уснул, работал 11 мин", "13:11:21 Компьютер включён")
+	if p := f.Power(); p.Since != f.now.Add(-59*time.Second).Unix() || p.Days[0].Seconds != 738 {
+		t.Errorf("после сна: %+v", p)
+	}
+
+	// Службу останавливали на час, ребёнок из Windows не выходил: компьютер работал.
+	f.data.Running = false
+	f.save(f.now)
+	f.reopen()
+	f.host++
+	since := f.Power().Since
+	f.now = f.now.Add(time.Hour)
+	f.run(time.Second, s)
+	f.wantNews("14:12:21 Служба Zontik была остановлена и снова запущена, перерыв 1 ч")
+	if p := f.Power(); p.Since != since || p.Days[0].Seconds != 738+3601 {
+		t.Errorf("после остановки службы: %+v", p)
+	}
+
+	// Новый день: прошлый ждёт отправки, пока сервер его не примет.
+	f.now = f.now.Add(24 * time.Hour)
+	f.run(30*time.Second, s)
+	f.save(f.now)
+	f.reopen()
+	p = f.Power()
+	if len(p.Days) != 2 || !p.Days[0].Final || p.Days[0].Day != "2026-12-29" || p.Days[1].Day != "2026-12-30" || p.Days[1].Seconds != 29 {
+		t.Fatalf("дни: %+v", p.Days)
+	}
+	f.Delivered(nil, nil, p.Days, f.now)
+	if p := f.Power(); len(p.Days) != 1 || p.Days[0].Final {
+		t.Errorf("после доставки: %+v", p.Days)
 	}
 }

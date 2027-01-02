@@ -103,12 +103,21 @@ try {
     $device = [regex]::Match((Get-Page '/'), '/devices/([\w-]+)"').Groups[1].Value
     $user = Wait-Until 'компьютер на связи' { Get-User }
     $sid = $user.Sid
-    Test-Step 'без контроля окон нет' (@(Get-CimInstance Win32_Process -Filter "Name like 'zontik-ui%'").Count -eq 0)
-    Set-Rules @{ managed = '1'; reset = '4' }
     function Get-UI { Get-CimInstance Win32_Process -Filter "Name like 'zontik-ui%'" | Select-Object -First 1 }
-    $ui = Wait-Until 'окна запущены' { Get-UI }
+    # Значок в трее есть у каждого, кто вошёл в Windows, а не только у ребёнка
+    $ui = Wait-Until 'окна запущены и без контроля' { Get-UI }
+    Test-Step 'без контроля экран не закрыт' ([Probe]::Input() -eq 'Default') ([Probe]::Input())
     $agent = (Get-Procs 'zontik-agent')[0]
     Test-Step 'окна запустил агент' ($ui.ParentProcessId -eq $agent.ProcessId) "сеанс агента $($agent.SessionId), окон $($ui.SessionId)"
+    Set-Rules @{ managed = '1'; reset = '4' }
+    Wait-Until 'контроль включён' { (Get-User).Text -match 'без ограничений' } 30 | Out-Null
+    Test-Step 'окна те же, что до контроля' ((Get-UI).ProcessId -eq $ui.ProcessId)
+    $state = Get-Text ([regex]::Match((Get-Page "/devices/$device"), '(?s)id="state" data-live>(.*?)</section>').Groups[1].Value)
+    Test-Step 'панель знает, с какого времени компьютер включён' ($state -match 'Включён с \d\d:\d\d' -and $state -match 'Сегодня работал') $state
+    if (-not $Local) {
+        $st = (& $launcher status) -join ' | '
+        Test-Step 'команда status' ($st -match 'Служба: работает' -and $st.Contains("Сервер: $base")) $st
+    }
 
     if (-not $Local) {
         # Тот же пользователь, но без прав администратора.
@@ -122,7 +131,7 @@ try {
 
     Copy-Item -Recurse "$Bin\releases\0.2.0" "$work\next"
     Move-Item "$work\next" "$work\releases\0.2.0"
-    Wait-Until 'обновление до 0.2.0' { (Get-Page "/devices/$device").Contains('0.2.0') } 120 | Out-Null
+    Wait-Until 'обновление до 0.2.0' { (Get-Page "/devices/$device").Contains('Версия агента</dt><dd>0.2.0<') } 120 | Out-Null
     $ui = Wait-Until 'окна новой версии' { $n = Get-UI; if ($n -and $n.ProcessId -ne $ui.ProcessId) { $n } }
 
     if (-not $Local) {
@@ -254,14 +263,40 @@ try {
         Start-Sleep 2 # сторож мог принять обычный стол за чужой и закрыть экран снова
         Test-Step 'экран остался открытым' ([Probe]::Input() -eq 'Default') ([Probe]::Input())
         Wait-Until 'панель видит продление' { (Get-User).Text.Contains('продлени') } 30 | Out-Null
+
+        # Одноразовый код: родитель создаёт его в панели, ребёнок вводит сам
+        Set-Lock '1'
+        Wait-Until 'закрыт перед одноразовым кодом' { Test-Locked } 20 | Out-Null
+        Send-Form "/devices/$device/users/$sid/vouchers" @{ minutes = '15'; ttl = '15' } | Out-Null
+        $pin = Wait-Until 'одноразовый код дошёл до компьютера' {
+            $p = Get-Page "/devices/$device"
+            if ($p -match 'class="pin">(\d{3}) (\d{3})<' -and $p -notmatch 'выйдет на связь') { $Matches[1] + $Matches[2] }
+        } 30
+        Start-Sleep 2
+        foreach ($c in "$pin".ToCharArray()) { [Probe]::Chord([byte[]]@([byte]$c)) | Out-Null }
+        [Probe]::Chord([byte[]]@(0x0D)) | Out-Null
+        Wait-Until 'одноразовый код открыл экран' { [Probe]::Input() -eq 'Default' } 15 | Out-Null
+        Wait-Until 'панель видит, что код использован' { $p = Get-Page "/devices/$device"; $p.Contains('использован в') -and $p -notmatch 'class="pin"' } 30 | Out-Null
+        Set-Lock '1'
+        Wait-Until 'закрыт снова' { Test-Locked } 20 | Out-Null
+        Start-Sleep 2
+        foreach ($c in "$pin".ToCharArray()) { [Probe]::Chord([byte[]]@([byte]$c)) | Out-Null }
+        [Probe]::Chord([byte[]]@(0x0D)) | Out-Null
+        Start-Sleep 3
+        Test-Step 'второй раз одноразовый код не сработал' (Test-Locked)
+        Set-Lock '0'
+        Set-Rules @{ managed = '1'; reset = '4' } # и запрещённые часы тоже снимаем
+        Wait-Until 'открыт из панели' { [Probe]::Input() -eq 'Default' } 30 | Out-Null
     }
     if (-not $Local) {
         # Журнал: всё, что происходило выше, и время по программам
         $events = Get-Page '/journal/events.csv?period=all'
-        foreach ($t in 'окна Zontik закрылись', 'Агент Zontik был закрыт', 'Служба Zontik была остановлена', 'закрыт из панели', 'по коду на компьютере', 'Вход в панель') {
+        foreach ($t in 'окна Zontik закрылись', 'Агент Zontik был закрыт', 'Служба Zontik была остановлена', 'закрыт из панели', 'по коду на компьютере', 'Вход в панель',
+            'создан одноразовый код на 15 мин', 'продление на 15 мин по одноразовому коду') {
             Test-Step "в журнале есть «$t»" $events.Contains($t)
         }
         Test-Step 'вход до включения контроля в журнал не попал' (-not $events.Contains('вход в Windows'))
+        Test-Step 'службу останавливали, а компьютер нет' (-not $events.Contains('Компьютер выключен'))
         $time = Get-Page '/journal/time.csv?period=day' | ConvertFrom-Csv -Delimiter ';'
         $paintTime = $time | Where-Object { $_.'Путь' -like '*\mspaint.exe' }
         Test-Step 'в журнале время программы' ($paintTime -and [TimeSpan]$paintTime.'Время' -ge [TimeSpan]'0:01:00') $paintTime.'Время'
@@ -273,6 +308,40 @@ try {
     Write-Log ('журнал: ' + (Get-Text (Get-Page '/journal')))
 
     if (-not $Local) {
+        # Сервер поставили заново с пустой базой, а Zontik у ребёнка остался: та же
+        # команда подключает его без удаления, и команды из новой панели доходят.
+        Stop-Process -Id $server.Id -Force; Start-Sleep 1
+        Remove-Item -Recurse -Force "$work\db"
+        cmd /c "echo zontik-test| `"$work\server.exe`" set-password -data `"$work\db`"" | Out-Null
+        $server = Start-Process "$work\server.exe" -PassThru -WindowStyle Hidden -RedirectStandardError "$Out\server-2.log" -ArgumentList "-data `"$work\db`" -releases `"$work\releases`" -addr 127.0.0.1:18080 -url $base"
+        Wait-Until 'новый сервер отвечает' { Invoke-WebRequest -UseBasicParsing "$base/login" -SessionVariable script:web } 20 | Out-Null
+        Send-Form '/login' @{ password = 'zontik-test' } | Out-Null
+        Send-Form '/code' @{ code = '246810' } | Out-Null
+        $old = (Get-Procs 'zontik-launcher')[0].ProcessId
+        $code = [regex]::Match((Send-Form '/devices' @{ name = 'Sandbox снова' }), '\b[A-Z0-9]{4}-[A-Z0-9]{4}\b').Value
+        $said = (& $launcher install -server $base -code $code) -join ' | '
+        Write-Log "  $said"
+        Test-Step 'повторная установка подключила заново' ($LASTEXITCODE -eq 0 -and $said.Contains('подключён заново')) "код $LASTEXITCODE"
+        $device = [regex]::Match((Get-Page '/'), '/devices/([\w-]+)"').Groups[1].Value
+        $user = Wait-Until 'компьютер на связи с новым сервером' { Get-User }
+        $sid = $user.Sid
+        Test-Step 'служба запущена заново' ((Get-Service Zontik).Status -eq 'Running' -and (Get-Procs 'zontik-launcher')[0].ProcessId -ne $old)
+        Set-Rules @{ managed = '1'; reset = '4' }
+        Wait-Until 'контроль включён на новом сервере' { (Get-User).Text -match 'без ограничений' } 30 | Out-Null
+        Send-Form "/devices/$device/users/$sid/lock" @{ locked = '1' } | Out-Null
+        Wait-Until 'команда нового сервера дошла' { Test-Locked } 30 | Out-Null
+        Send-Form "/devices/$device/users/$sid/lock" @{ locked = '0' } | Out-Null
+        Wait-Until 'и вторая тоже' { [Probe]::Input() -eq 'Default' } 30 | Out-Null
+
+        # Требование ТЗ: в покое меньше 1% процессора и меньше 200 МБ памяти на всё
+        $cpu = { (Get-Process zontik-launcher, zontik-agent, zontik-ui* | ForEach-Object { $_.TotalProcessorTime.TotalSeconds } | Measure-Object -Sum).Sum }
+        Start-Sleep 5
+        $before = & $cpu; Start-Sleep 20
+        $share = ((& $cpu) - $before) / 20 / [Environment]::ProcessorCount * 100
+        $memory = (Get-Process zontik-launcher, zontik-agent, zontik-ui* | Measure-Object WorkingSet64 -Sum).Sum / 1MB
+        Test-Step 'в покое процессор меньше 1%' ($share -lt 1) ('{0:N2}%' -f $share)
+        Test-Step 'памяти меньше 200 МБ' ($memory -lt 200) ('{0:N0} МБ' -f $memory)
+
         Copy-Item "$root\data\*.log*" $Out -ErrorAction SilentlyContinue
         & $launcher uninstall | ForEach-Object { Write-Log "  $_" }
         Test-Step 'удаление' ($LASTEXITCODE -eq 0) "код $LASTEXITCODE"

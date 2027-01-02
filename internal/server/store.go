@@ -106,7 +106,30 @@ CREATE TABLE IF NOT EXISTS app_days (
 	name TEXT NOT NULL,
 	seconds INTEGER NOT NULL,
 	PRIMARY KEY (device_id, sid, day, app_key)
-);`
+);
+CREATE TABLE IF NOT EXISTS power_days (
+	device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+	day TEXT NOT NULL,
+	seconds INTEGER NOT NULL,
+	PRIMARY KEY (device_id, day)
+);
+CREATE TABLE IF NOT EXISTS vouchers (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+	sid TEXT NOT NULL,
+	code TEXT NOT NULL,
+	salt TEXT NOT NULL,
+	hash TEXT NOT NULL,
+	minutes INTEGER NOT NULL,
+	app TEXT NOT NULL DEFAULT '',
+	app_name TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	expires_at INTEGER NOT NULL,
+	delivered_at INTEGER NOT NULL DEFAULT 0,
+	used_at INTEGER NOT NULL DEFAULT 0,
+	cancelled_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS vouchers_device ON vouchers(device_id, used_at);`
 
 const (
 	sessionIdle   = 15 * time.Minute
@@ -127,6 +150,10 @@ type Store struct {
 type Device struct {
 	ID, Name, Hostname, Version, Blocked string
 	CreatedAt, LastSeen                  int64
+	// PowerSince: когда компьютер включили. PowerToday: сколько секунд он проработал
+	// за день PowerDay, последний, о котором сообщил агент.
+	PowerSince, PowerToday int64
+	PowerDay               string
 }
 
 type Command struct {
@@ -147,7 +174,11 @@ func OpenStore(path string) (*Store, error) {
 		return nil, err
 	}
 	// Колонки, которых не было в прежних версиях базы.
-	for _, c := range [][3]string{{"commands", "app", "TEXT NOT NULL DEFAULT ''"}, {"commands", "time_grant", "TEXT NOT NULL DEFAULT ''"}, {"users", "locked", "INTEGER NOT NULL DEFAULT 0"}} {
+	for _, c := range [][3]string{
+		{"commands", "app", "TEXT NOT NULL DEFAULT ''"}, {"commands", "time_grant", "TEXT NOT NULL DEFAULT ''"},
+		{"users", "locked", "INTEGER NOT NULL DEFAULT 0"}, {"users", "last_active", "INTEGER NOT NULL DEFAULT 0"},
+		{"devices", "power_since", "INTEGER NOT NULL DEFAULT 0"}, {"devices", "power_today", "INTEGER NOT NULL DEFAULT 0"}, {"devices", "power_day", "TEXT NOT NULL DEFAULT ''"},
+	} {
 		var have int
 		err := db.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, c[0], c[1]).Scan(&have)
 		if err == nil && have == 0 {
@@ -187,13 +218,48 @@ func (s *Store) SetPassword(password string) error {
 	return err
 }
 
+// saveSecret хранит хеш, по которому пароль или код проверяют, и рядом сам секрет,
+// зашифрованный ключом этого компьютера: родитель может посмотреть его в панели.
 func (s *Store) saveSecret(key, secret string) error {
 	h, err := bcrypt.GenerateFromPassword([]byte(secret), bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, string(h))
+	if _, err = s.db.Exec(`INSERT INTO settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, string(h)); err != nil {
+		return err
+	}
+	return s.saveView(key, secret)
+}
+
+func (s *Store) saveView(key, secret string) error {
+	sealed, err := seal(secret)
+	if err != nil {
+		// Показать будет нечего, но старое значение оставлять нельзя: оно уже неверно.
+		_, err = s.db.Exec(`DELETE FROM settings WHERE key = ?`, key+"_view")
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key+"_view", sealed)
 	return err
+}
+
+// Secret возвращает сам пароль ("password") или родительский код ("child_code"),
+// если сервер может его показать.
+func (s *Store) Secret(key string) (string, bool) {
+	var sealed string
+	if s.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key+"_view").Scan(&sealed) != nil {
+		return "", false
+	}
+	plain, err := unseal(sealed)
+	return plain, err == nil
+}
+
+// RememberPassword вызывают после удачного входа. Пароль, заданный до того, как
+// сервер научился его показывать, или перенесённый с другого компьютера,
+// запоминается здесь.
+func (s *Store) RememberPassword(password string) {
+	if have, ok := s.Secret("password"); !ok || have != password {
+		s.saveView("password", password)
+	}
 }
 
 // SetChildCode меняет родительский код, который вводят на компьютере ребёнка.
@@ -290,10 +356,10 @@ func (s *Store) Enroll(code, hostname string) (id, token string, err error) {
 	return id, token, tx.Commit()
 }
 
-const deviceColumns = `id, name, hostname, version, blocked, created_at, last_seen`
+const deviceColumns = `id, name, hostname, version, blocked, created_at, last_seen, power_since, power_today, power_day`
 
 func scanDevice(row interface{ Scan(...any) error }) (d Device, err error) {
-	err = row.Scan(&d.ID, &d.Name, &d.Hostname, &d.Version, &d.Blocked, &d.CreatedAt, &d.LastSeen)
+	err = row.Scan(&d.ID, &d.Name, &d.Hostname, &d.Version, &d.Blocked, &d.CreatedAt, &d.LastSeen, &d.PowerSince, &d.PowerToday, &d.PowerDay)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = errNotFound
 	}

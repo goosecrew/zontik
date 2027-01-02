@@ -150,7 +150,7 @@ func TestRealScreen(t *testing.T) {
 	})
 	list := []session.Session{me}
 	m.Update(time.Now(), list)
-	eventually(t, "запуск", m.ready)
+	eventually(t, "запуск", func() bool { return m.running(me.ID) })
 	pid, err := windows.GetProcessId(w.process)
 	if err != nil {
 		t.Fatal(err)

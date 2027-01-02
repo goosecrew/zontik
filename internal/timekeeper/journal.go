@@ -2,6 +2,7 @@ package timekeeper
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -19,7 +20,81 @@ const (
 	maxPast = 60
 	// daysPerSync ограничивает размер одного запроса после долгой разлуки.
 	daysPerSync = 7
+	// powerGap: если замеров не было дольше, компьютер выключали или он спал.
+	// Перезапуск агента и обновление укладываются в меньшее время.
+	powerGap = 2 * time.Minute
+	// defaultReset: с какого часа считается день компьютера, пока контроль ни для
+	// кого не включён.
+	defaultReset = 4
 )
+
+// power: работа самого компьютера, кто бы за ним ни сидел.
+type power struct {
+	// Since: когда компьютер включили или он проснулся. Seen: последний замер.
+	Since time.Time `json:"since,omitzero"`
+	Seen  time.Time `json:"seen,omitzero"`
+	// On: сколько он проработал за день Day. Past: прошлые дни, которых ещё нет
+	// на сервере.
+	Day  string              `json:"day,omitempty"`
+	On   time.Duration       `json:"on,omitempty"`
+	Past []protocol.PowerDay `json:"past,omitempty"`
+}
+
+// resetHour: с какого часа считается день компьютера. Он общий для всех, поэтому
+// берётся у первого пользователя под контролем.
+func (k *Keeper) resetHour() int {
+	first, hour := "", defaultReset
+	for sid, u := range k.data.Users {
+		if u.Rules != nil && (first == "" || sid < first) {
+			first, hour = sid, u.Rules.ResetHour
+		}
+	}
+	return hour
+}
+
+// powerTick ведёт учёт работы компьютера и замечает, что его включали заново.
+// kept: агент запущен заново, а пользователь всё это время не выходил из Windows,
+// то есть останавливали Zontik, а не компьютер.
+func (k *Keeper) powerTick(now time.Time, kept bool) {
+	p := &k.data.Power
+	gap := now.Sub(p.Seen)
+	switch {
+	case p.Seen.IsZero(): // первый запуск после установки или обновления
+		p.Since, gap = now.UTC(), 0
+	case kept && gap >= 0:
+	case gap < 0 || gap > powerGap:
+		if gap > 0 {
+			k.event(p.Seen, "Компьютер выключен или уснул, работал "+pause(p.Seen.Sub(p.Since)))
+		}
+		k.event(now, "Компьютер включён")
+		p.Since, gap = now.UTC(), 0
+	}
+	// Назад день не сдвигается, как и у пользователей.
+	if day := rules.DayKey(now, k.resetHour()); day > p.Day {
+		if p.Day != "" && p.On >= time.Second {
+			p.Past = append(p.Past, protocol.PowerDay{Day: p.Day, Seconds: int64(p.On / time.Second), Final: true})
+			p.Past = p.Past[max(0, len(p.Past)-maxPast):]
+		}
+		p.Day, p.On = day, 0
+	}
+	p.On += gap
+	p.Seen = now.UTC()
+}
+
+// Power описывает работу компьютера для сервера.
+func (k *Keeper) Power() protocol.PowerReport {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	p := k.data.Power
+	r := protocol.PowerReport{Days: slices.Clone(p.Past[:min(len(p.Past), daysPerSync)])}
+	if !p.Since.IsZero() {
+		r.Since = p.Since.Unix()
+	}
+	if p.Day != "" {
+		r.Days = append(r.Days, protocol.PowerDay{Day: p.Day, Seconds: int64(p.On / time.Second)})
+	}
+	return r
+}
 
 // roll начинает новый день. Программы сбрасываются вместе с общим временем, а
 // итоги прошедшего дня ждут отправки на сервер.
@@ -81,19 +156,7 @@ func (k *Keeper) Days(now time.Time) []protocol.DayReport {
 
 // watch замечает вход и выход. Сеанс узнаётся по времени входа в Windows, поэтому
 // перезапуск агента входом не считается, а выключенный компьютер считается выходом.
-func (k *Keeper) watch(now time.Time, sessions []session.Session) {
-	here := map[string]session.Session{}
-	for _, s := range sessions {
-		if _, ok := here[s.SID]; !ok {
-			here[s.SID] = s
-		}
-	}
-	if !k.started {
-		k.started = true
-		k.restarted(now, here)
-		k.data.Running, k.data.Host = true, k.host
-		k.save(now)
-	}
+func (k *Keeper) watch(now time.Time, here map[string]session.Session) {
 	for sid, u := range k.data.Users {
 		s, ok := here[sid]
 		if ok {
@@ -129,10 +192,15 @@ func (k *Keeper) left(u *user) {
 
 // restarted проверяет, почему агент начал работу заново. Если пользователь всё это
 // время не выходил из Windows, компьютер не выключали: остановили сам Zontik.
-func (k *Keeper) restarted(now time.Time, here map[string]session.Session) {
+// Тогда возвращает true.
+func (k *Keeper) restarted(now time.Time, here map[string]session.Session) bool {
+	kept := false
 	for sid, u := range k.data.Users {
 		s, ok := here[sid]
-		if u.Rules == nil || !u.In || !ok || s.Logon == 0 || s.Logon != u.Logon {
+		if !u.In || !ok || s.Logon == 0 || s.Logon != u.Logon {
+			continue
+		}
+		if kept = true; u.Rules == nil {
 			continue
 		}
 		switch {
@@ -141,8 +209,9 @@ func (k *Keeper) restarted(now time.Time, here map[string]session.Session) {
 		case k.data.Running:
 			k.event(now, "Агент Zontik был закрыт или упал и снова запущен, перерыв "+pause(now.Sub(u.InAt)))
 		}
-		return
+		return true
 	}
+	return kept
 }
 
 func pause(d time.Duration) string {

@@ -38,6 +38,10 @@ func main() {
 	dir := device.Dir(*data)
 	keeper := timekeeper.Open(dir.TimePath(), log)
 	screens := desktop.New(keeper, log, desktop.NewLauncher(dir.ScreenDir()))
+	if cfg, err := dir.LoadConfig(); err == nil {
+		screens.Panel = cfg.Server
+	}
+	screens.Version = version.Version
 	message := func(text string) error { return agent.ShowMessage(text, 0) }
 	if *dev {
 		message = func(text string) error {

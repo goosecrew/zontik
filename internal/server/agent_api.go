@@ -63,7 +63,7 @@ func (s *Server) sync(w http.ResponseWriter, r *http.Request, d Device) {
 	if !readBody(w, r, &req) {
 		return
 	}
-	if !version.Valid(req.Version) || len(req.Blocked) > 100 || len(req.Events) > 1000 {
+	if !version.Valid(req.Version) || len(req.Blocked) > 100 || len(req.Events) > 1000 || len(req.Used) > 100 {
 		http.Error(w, "некорректный запрос", http.StatusBadRequest)
 		return
 	}
@@ -113,12 +113,27 @@ func (s *Server) sync(w http.ResponseWriter, r *http.Request, d Device) {
 			return
 		}
 	}
+	if req.Power != nil {
+		if err := s.store.SavePower(d.ID, s.cleanPower(*req.Power)); err != nil {
+			s.fail(w, err)
+			return
+		}
+	}
+	if err := s.store.UseVouchers(d.ID, req.Used); err != nil {
+		s.fail(w, err)
+		return
+	}
+	vouchers, err := s.store.AgentVouchers(d.ID)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	commands, err := s.store.PendingCommands(d.ID)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	resp := protocol.SyncResponse{PollSeconds: pollSeconds, Commands: commands, Rules: userRules, CodeHash: codeHash}
+	resp := protocol.SyncResponse{PollSeconds: pollSeconds, Commands: commands, Rules: userRules, CodeHash: codeHash, Vouchers: vouchers}
 	if rel, v, ok := s.releases.Latest(req.OS, req.Arch, req.Blocked); ok && version.Newer(v, req.Version) {
 		resp.Update = &rel
 	}

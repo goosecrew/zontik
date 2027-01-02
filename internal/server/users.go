@@ -32,18 +32,22 @@ type User struct {
 	// Locked тогда показывает, чего хочет родитель.
 	Locked, LockPending      bool
 	Active, Extra, Remaining int64 // секунды
+	// LastActive: когда его в последний раз видели за компьютером, время Unix.
+	LastActive int64
 
 	// Заполняет fillApps. Current: программа на переднем плане, Seen: замеченные
 	// программы без ограничений.
 	Current string
 	Apps    []UserApp
 	Seen    []protocol.AppReport
+	// Codes: одноразовые коды, заполняет fillVouchers.
+	Codes []Voucher
 }
 
-const userColumns = `sid, name, present, managed, limit_minutes, from_minute, to_minute, reset_hour, state, active, extra, remaining, locked`
+const userColumns = `sid, name, present, managed, limit_minutes, from_minute, to_minute, reset_hour, state, active, extra, remaining, locked, last_active`
 
 func scanUser(row interface{ Scan(...any) error }) (u User, err error) {
-	err = row.Scan(&u.SID, &u.Name, &u.Present, &u.Managed, &u.LimitMinutes, &u.From, &u.To, &u.ResetHour, &u.State, &u.Active, &u.Extra, &u.Remaining, &u.Locked)
+	err = row.Scan(&u.SID, &u.Name, &u.Present, &u.Managed, &u.LimitMinutes, &u.From, &u.To, &u.ResetHour, &u.State, &u.Active, &u.Extra, &u.Remaining, &u.Locked, &u.LastActive)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = errNotFound
 	}
@@ -73,11 +77,16 @@ func (s *Store) User(deviceID, sid string) (User, error) {
 
 // SaveReport обновляет то, что сообщил агент. Настройки родителя он не меняет.
 func (s *Store) SaveReport(deviceID string, r protocol.UserReport) error {
-	_, err := s.db.Exec(`INSERT INTO users (device_id, sid, name, present, reset_hour, state, active, extra, remaining, locked)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	var active int64
+	if r.Present {
+		active = s.now().Unix()
+	}
+	_, err := s.db.Exec(`INSERT INTO users (device_id, sid, name, present, reset_hour, state, active, extra, remaining, locked, last_active)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(device_id, sid) DO UPDATE SET name = excluded.name, present = excluded.present, state = excluded.state,
-			active = excluded.active, extra = excluded.extra, remaining = excluded.remaining, locked = excluded.locked`,
-		deviceID, r.SID, r.Name, r.Present, defaultReset, r.State, r.ActiveSeconds, r.ExtraSeconds, r.RemainingSeconds, r.Locked)
+			active = excluded.active, extra = excluded.extra, remaining = excluded.remaining, locked = excluded.locked,
+			last_active = max(last_active, excluded.last_active)`,
+		deviceID, r.SID, r.Name, r.Present, defaultReset, r.State, r.ActiveSeconds, r.ExtraSeconds, r.RemainingSeconds, r.Locked, active)
 	return err
 }
 

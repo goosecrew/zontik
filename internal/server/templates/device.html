@@ -12,16 +12,17 @@
         </fieldset>{{end}}
 {{define "content"}}
 <h1>{{.Device.Name}}</h1>
-{{$id := .Device.ID}}{{$noApp := .NoApp}}
+<div id="offline" data-live>{{with offlineSince .Device}}<p class="card warn">Компьютер не на связи с {{.}}: он выключен, спит или не в сети. Правила на нём продолжают действовать, а команды дойдут, когда он появится.</p>{{end}}</div>
+{{$id := .Device.ID}}{{$noApp := .NoApp}}{{$device := .Device}}
 {{range .Users}}
 <section class="card">
   <h2>{{.Name}}</h2>
   <div id="u-{{.SID}}" data-live>
     {{if .Managed}}
     <p class="big {{if .Blocked}}error{{end}}">{{if .Blocked}}{{.StateText}}{{else if eq .State ""}}{{.StateText}}{{else if lt .Remaining 0}}без ограничений{{else}}осталось {{span .Remaining}}{{end}}</p>
-    <p class="note">За сегодня {{span .Active}}{{if .LimitMinutes}} из {{span .LimitSeconds}}{{end}}{{if .Extra}}, по продлению {{span .Extra}}{{end}}{{if eq .State "extended"}} · действует продление{{end}}{{if .Present}} · сейчас за компьютером{{with .Current}}: {{.}}{{end}}{{end}}</p>
+    <p class="note">За сегодня {{span .Active}}{{if .LimitMinutes}} из {{span .LimitSeconds}}{{end}}{{if .Extra}}, по продлению {{span .Extra}}{{end}}{{if eq .State "extended"}} · действует продление{{end}}{{if .Present}} · сейчас за компьютером{{with .Current}}: {{.}}{{end}}{{else if .LastActive}} · был за компьютером {{ago .LastActive}}{{end}}</p>
     {{else}}
-    <p class="note">Контроль выключен{{if .Present}} · сейчас за компьютером{{end}}</p>
+    <p class="note">Контроль выключен{{if .Present}} · сейчас за компьютером{{else if .LastActive}} · был за компьютером {{ago .LastActive}}{{end}}</p>
     {{end}}
   </div>
   {{$sid := .SID}}
@@ -34,6 +35,20 @@
     {{range $m := .ExtendChoices}}<form method="post" action="/devices/{{$id}}/users/{{$sid}}/extend"><button name="minutes" value="{{$m}}">+{{$m}} мин</button></form>{{end}}
     <form method="post" action="/devices/{{$id}}/users/{{.SID}}/extend" class="inline own"><input type="number" name="minutes" min="5" max="720" step="5" value="45" aria-label="Своё время, минут"><button class="quiet">Дать</button></form>
   </div>
+  <details class="codes" {{if .Codes}}open{{end}}>
+    <summary>Одноразовый код</summary>
+    <p class="note">Код на указанное время. Продиктуйте или перешлите его ребёнку: он введёт его сам, в окне блокировки или по щелчку на значке Zontik в трее. Срабатывает один раз.</p>
+    {{if oldAgent $device}}<p class="error">Коды заработают, когда агент на компьютере обновится до версии 0.2.0. Обычно это занимает минуту после включения.</p>{{end}}
+    <ul id="v-{{.SID}}" class="list" data-live>
+      {{range .Codes}}<li>{{if voucherLive .}}<b class="pin">{{.Pin}}</b>{{end}}<span class="grow">{{.What}}<small>{{voucherText .}}</small></span>{{if voucherLive .}}<form method="post" action="/devices/{{$id}}/users/{{$sid}}/vouchers/cancel"><input type="hidden" name="id" value="{{.ID}}"><button class="quiet small">Отменить</button></form>{{end}}</li>{{end}}
+    </ul>
+    <form method="post" action="/devices/{{$id}}/users/{{$sid}}/vouchers" class="inline grant">
+      <label><input type="number" name="minutes" min="5" max="720" step="5" value="30" aria-label="Сколько минут"> мин</label>
+      <select name="path" aria-label="Что продлить"><option value="">Компьютеру</option>{{range .Apps}}<option value="{{.Path}}">{{.Name}}</option>{{end}}</select>
+      <select name="ttl" aria-label="Сколько код действует"><option value="15">Ждёт ввода 15 минут</option><option value="60" selected>Ждёт ввода час</option><option value="1440">Ждёт ввода сутки</option></select>
+      <button class="quiet">Создать код</button>
+    </form>
+  </details>
   {{end}}
   {{if .Managed}}
   <h3>Программы</h3>
@@ -115,12 +130,12 @@
 <section class="card" id="state" data-live>
   <dl>
     <dt>Состояние</dt><dd><span class="dot {{if online .Device}}on{{end}}"></span> {{if online .Device}}на связи{{else}}{{ago .Device.LastSeen}}{{end}}</dd>
+    {{with powerSince .Device}}<dt>Включён</dt><dd>{{.}}</dd>{{end}}
+    {{with powerToday .Device}}<dt>Сегодня работал</dt><dd>{{.}}</dd>{{end}}
     <dt>Имя в сети</dt><dd>{{.Device.Hostname}}</dd>
     <dt>Версия агента</dt><dd>{{or .Device.Version "—"}}</dd>
     {{with .Device.Blocked}}<dt>Отменённые обновления</dt><dd class="error">{{.}}</dd>{{end}}
   </dl>
 </section>
-<form method="post" action="/devices/{{.Device.ID}}/delete" data-confirm="Удалить компьютер из панели? Агент на нём потеряет связь с сервером, но последние правила продолжат действовать. Время по дням пропадёт из журнала.">
-  <button class="danger">Удалить компьютер</button>
-</form>
+<p><a class="button danger" href="/devices/{{.Device.ID}}/delete">Удалить компьютер…</a></p>
 {{end}}

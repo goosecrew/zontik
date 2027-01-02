@@ -1,0 +1,52 @@
+{{define "content"}}
+<h1>Настройки</h1>
+<section class="card" id="password">
+  <h2>Пароль панели</h2>
+  <p class="note">Им входят в эту панель. Если его забыли, новый задают на компьютере с сервером командой <code>install-server.ps1 -ChangePassword</code>.</p>
+  {{if eq .Where "password"}}{{with .Error}}<p class="error" role="alert">{{.}}</p>{{end}}{{with .Done}}<p class="ok" role="status">{{.}}</p>{{end}}{{with .NoShow}}<p class="note" role="status">{{.}}</p>{{end}}{{end}}
+  {{if eq .Shown "password"}}
+  <p class="secret"><code>{{.Secret}}</code><a href="/settings">Скрыть</a><small>Скроется сам через минуту.</small></p>
+  {{else}}
+  <form method="post" action="/settings/show"><button class="quiet" name="what" value="password">Показать пароль</button></form>
+  {{end}}
+  <details {{if and (eq .Where "password") .Error}}open{{end}}>
+    <summary>Сменить пароль</summary>
+    <form method="post" action="/settings/password" class="stack">
+      <label>Текущий пароль <input type="password" name="current" autocomplete="current-password" required></label>
+      <label>Новый пароль <input type="password" name="new" minlength="6" maxlength="64" autocomplete="new-password" placeholder="Не короче 6 символов" required></label>
+      <label>Новый пароль ещё раз <input type="password" name="again" minlength="6" maxlength="64" autocomplete="new-password" required></label>
+      <button>Сменить пароль</button>
+    </form>
+  </details>
+</section>
+<section class="card" id="code">
+  <h2>Родительский код</h2>
+  <p class="note">{{if .HasChildCode}}Код задан.{{else}}<strong>Код ещё не задан.</strong>{{end}} Его вводят на компьютере ребёнка, чтобы продлить время. Лучше, если он отличается от пароля панели: набирать его придётся при ребёнке. Чтобы не ходить к компьютеру, создайте на его странице одноразовый код.</p>
+  {{if eq .Where "code"}}{{with .Error}}<p class="error" role="alert">{{.}}</p>{{end}}{{with .Done}}<p class="ok" role="status">{{.}}</p>{{end}}{{with .NoShow}}<p class="note" role="status">{{.}}</p>{{end}}{{end}}
+  {{if eq .Shown "code"}}
+  <p class="secret"><code>{{.Secret}}</code><a href="/settings">Скрыть</a><small>Скроется сам через минуту.</small></p>
+  {{else if .HasChildCode}}
+  <form method="post" action="/settings/show"><button class="quiet" name="what" value="code">Показать код</button></form>
+  {{end}}
+  <form method="post" action="/code" class="inline setcode">
+    <input type="password" name="code" minlength="6" maxlength="64" autocomplete="new-password" placeholder="Новый код, не короче 6 символов" aria-label="Новый код" required>
+    <button>{{if .HasChildCode}}Сменить{{else}}Задать{{end}}</button>
+  </form>
+</section>
+<section class="card" id="journal">
+  <h2>Срок хранения журнала</h2>
+  <p class="note">Всё, что старше, удаляется само. Если уменьшить срок, лишние записи пропадут сразу.</p>
+  <form method="post" action="/journal/keep" class="inline keep" data-confirm="Записи старше этого срока будут удалены без возможности вернуть. Сохранить?">
+    <label><input type="number" name="days" min="1" max="{{.Max}}" value="{{.Keep}}" required> дней</label>
+    <button class="quiet">Сохранить</button>
+  </form>
+</section>
+<section class="card" id="about">
+  <dl>
+    <dt>Адрес панели</dt><dd>{{.URL}}</dd>
+    <dt>Версия сервера</dt><dd>{{.Version}}</dd>
+    <dt>Релиз агента</dt><dd>{{or .Latest "нет"}}</dd>
+  </dl>
+  <p class="note">Каждый показ пароля и кода, как и каждое их изменение, записывается в журнал.</p>
+</section>
+{{end}}

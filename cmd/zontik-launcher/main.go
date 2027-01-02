@@ -16,7 +16,6 @@ import (
 	"os/signal"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/sys/windows/svc"
@@ -28,9 +27,12 @@ import (
 	"github.com/goosecrew/zontik/internal/supervisor"
 )
 
-const usage = `Использование (install и uninstall нужны права администратора):
+const usage = `Использование (нужны права администратора):
   zontik-launcher install -server https://адрес -code XXXX-XXXX
+      ставит Zontik; если он уже стоит, подключает его к панели заново
   zontik-launcher uninstall
+  zontik-launcher status
+      показывает, работает ли служба, адрес сервера и последние строки лога
 
 Для разработки, без установки службы:
   zontik-launcher enroll -data папка -server http://localhost:8080 -code XXXX-XXXX
@@ -69,6 +71,8 @@ func run(args []string) error {
 		return install(*server, *code)
 	case "uninstall":
 		return uninstall()
+	case "status":
+		return status()
 	case "enroll":
 		if *data == "" {
 			return errors.New("укажите -data")
@@ -138,37 +142,4 @@ func enroll(dir device.Dir, server, code string) error {
 	}
 	fmt.Println("Компьютер подключён, версия агента", v)
 	return nil
-}
-
-// rotatingLog хранит текущий лог и один предыдущий.
-type rotatingLog struct {
-	mu   sync.Mutex
-	path string
-	f    *os.File
-	size int64
-}
-
-const maxLog = 5 << 20
-
-func (l *rotatingLog) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.f != nil && l.size+int64(len(p)) > maxLog {
-		l.f.Close()
-		l.f = nil
-		os.Rename(l.path, l.path+".old")
-	}
-	if l.f == nil {
-		f, err := os.OpenFile(l.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-		if err != nil {
-			return 0, err
-		}
-		l.f, l.size = f, 0
-		if st, err := f.Stat(); err == nil {
-			l.size = st.Size()
-		}
-	}
-	n, err := l.f.Write(p)
-	l.size += int64(n)
-	return n, err
 }

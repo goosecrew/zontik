@@ -101,6 +101,12 @@ func (s Settings) day(t time.Time) time.Time {
 	return time.Date(y, m, d, s.ResetHour, 0, 0, 0, t.Location())
 }
 
+// DayKey: дата «дня», который начинается в час reset. Ночь до этого часа
+// относится к прошедшему дню.
+func DayKey(t time.Time, reset int) string {
+	return Settings{ResetHour: reset}.day(t).Format(time.DateOnly)
+}
+
 func (s Settings) nextReset(t time.Time) time.Time {
 	y, m, d := s.day(t).Date()
 	return time.Date(y, m, d+1, s.ResetHour, 0, 0, 0, t.Location())

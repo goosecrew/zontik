@@ -55,19 +55,28 @@ func eventually(t *testing.T, what string, ok func() bool) {
 // fake играет роль окон.
 type fake struct {
 	net.Conn
-	in *bufio.Scanner
+	in   *bufio.Scanner
+	pins int // сколько раз просили вывести значок на панель задач
 }
 
+// next читает следующее сообщение. Просьбу вывести значок на панель задач
+// пропускает и считает: она приходит между остальными.
 func (f *fake) next(t *testing.T) (m message) {
 	t.Helper()
-	f.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if !f.in.Scan() {
-		t.Fatalf("канал закрыт: %v", f.in.Err())
+	for {
+		f.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if !f.in.Scan() {
+			t.Fatalf("канал закрыт: %v", f.in.Err())
+		}
+		m = message{}
+		if err := json.Unmarshal(f.in.Bytes(), &m); err != nil {
+			t.Fatal(err)
+		}
+		if m.Type != "show_tray" {
+			return m
+		}
+		f.pins++
 	}
-	if err := json.Unmarshal(f.in.Bytes(), &m); err != nil {
-		t.Fatal(err)
-	}
-	return m
 }
 
 func (f *fake) say(t *testing.T, r request) {
@@ -78,24 +87,32 @@ func (f *fake) say(t *testing.T, r request) {
 	}
 }
 
-func fakes() (Launcher, chan *fake) {
-	opened := make(chan *fake, 10)
-	return func(session.Session) (io.ReadWriteCloser, error) {
+// fakes возвращает запуск окон и очереди открытых окон по номерам сеансов.
+func fakes() (Launcher, map[uint32]chan *fake) {
+	opened := map[uint32]chan *fake{1: make(chan *fake, 10), 2: make(chan *fake, 10)}
+	return func(s session.Session) (io.ReadWriteCloser, error) {
 		a, b := net.Pipe()
-		opened <- &fake{b, bufio.NewScanner(b)}
+		opened[s.ID] <- &fake{Conn: b, in: bufio.NewScanner(b)}
 		return a, nil
 	}, opened
 }
 
-func (m *Manager) ready() bool {
+// ready: окна первого сеанса запущены.
+func (m *Manager) ready() bool { return m.running(1) }
+
+func (m *Manager) running(id uint32) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, sc := range m.screens {
-		if sc.out != nil {
-			return true
-		}
+	sc := m.screens[id]
+	return sc != nil && sc.out != nil
+}
+
+// hello пропускает подсказку про значок: она приходит один раз, первой.
+func (f *fake) hello(t *testing.T, parent bool) {
+	t.Helper()
+	if m := f.next(t); m.Type != "hello" || m.Parent != parent {
+		t.Fatalf("ждали подсказку, пришло %+v", m)
 	}
-	return false
 }
 
 func TestScreenLifecycle(t *testing.T) {
@@ -105,29 +122,51 @@ func TestScreenLifecycle(t *testing.T) {
 	child := []session.Session{{ID: 1, SID: petya, Name: "Петя"}, {ID: 2, SID: "S-1-5-21-2", Name: "Папа"}}
 	k.Tick(time.Now(), child)
 
+	m.Panel, m.Version = "http://192.168.1.50:8080", "0.2.0"
 	m.Update(time.Now(), child)
-	ui := <-opened
-	eventually(t, "запуск", m.ready)
+	ui, dad := <-opened[1], <-opened[2]
+	eventually(t, "запуск", func() bool { return m.running(1) && m.running(2) })
+	ui.hello(t, false)
+	dad.hello(t, true)
+	k.SetLink("нет связи с сервером")
 	m.Update(time.Now(), child)
-	if s := ui.next(t); s.State != rules.Hours || !s.HasCode || s.Opens == "" {
+	if s := ui.next(t); s.State != rules.Hours || !s.HasCode || s.Opens == "" || s.Parent || len(s.Users) != 0 || s.Panel != "" {
 		t.Fatalf("состояние: %+v", s)
 	}
-	if len(opened) != 0 {
-		t.Error("окна открыты пользователю без контроля")
+	// Родителю приходит сводка: кто под контролем, связь и адрес панели.
+	if s := dad.next(t); !s.Parent || len(s.Users) != 1 || s.Users[0].Name != "Петя" || s.Users[0].State != rules.Hours || !s.HasCode ||
+		s.Link == "" || s.Panel != m.Panel || s.Version != "0.2.0" {
+		t.Fatalf("сводка родителя: %+v", s)
 	}
 
 	ui.say(t, request{Type: "code", Code: "000000", Grant: rules.Grant{Minutes: 30}})
 	if r := ui.next(t); r.Type != "result" || r.OK || !strings.Contains(r.Error, "4") {
 		t.Errorf("неверный код: %+v", r)
 	}
-	ui.say(t, request{Type: "code", Code: code, Grant: rules.Grant{Minutes: 30}})
-	if r := ui.next(t); !r.OK {
+	// Ребёнок продлевает только себе, что бы ни было в сообщении.
+	ui.say(t, request{Type: "code", Code: code, SID: "S-1-5-21-2", Grant: rules.Grant{Minutes: 30}})
+	if r := ui.next(t); !r.OK || r.Note != "Компьютер: продление на 30 мин" {
 		t.Errorf("верный код: %+v", r)
 	}
 	m.Update(time.Now(), child)
 	if s := ui.next(t); s.State != rules.Extended || s.Remaining < 1790 {
 		t.Errorf("после кода: %+v", s)
 	}
+	// Родитель из своей учётной записи продлевает ребёнку.
+	dad.next(t)
+	dad.say(t, request{Type: "code", Code: code, SID: "S-1-5-21-9", Grant: rules.Grant{Minutes: 15}})
+	if r := dad.next(t); r.OK {
+		t.Errorf("продлено неизвестно кому: %+v", r)
+	}
+	dad.say(t, request{Type: "code", Code: code, SID: petya, Grant: rules.Grant{Minutes: 15}})
+	if r := dad.next(t); !r.OK {
+		t.Errorf("код родителя: %+v", r)
+	}
+	m.Update(time.Now(), child)
+	if s := ui.next(t); s.State != rules.Extended || s.Remaining < 2690 {
+		t.Errorf("после кода родителя: %+v", s)
+	}
+	dad.next(t)
 
 	// Простой из окон останавливает учёт, но только пока данные свежие.
 	ui.say(t, request{Type: "idle", Seconds: 301})
@@ -142,19 +181,28 @@ func TestScreenLifecycle(t *testing.T) {
 	}
 
 	// Закрытые окна открываются снова, и это видно в журнале.
+	// Значок выводят на панель задач один раз и только тому, кто под контролем.
+	if ui.pins != 1 || dad.pins != 0 {
+		t.Errorf("просьб вывести значок: ребёнку %d, родителю %d", ui.pins, dad.pins)
+	}
 	ui.Close()
 	eventually(t, "закрытие", func() bool { return !m.ready() })
 	m.Update(time.Now().Add(maxBackoff), child)
-	ui = <-opened
+	ui = <-opened[1]
 	eventually(t, "перезапуск", m.ready)
 	if e := k.Events(); !strings.Contains(e[len(e)-1].Text, "запущены снова") {
 		t.Errorf("журнал: %+v", e)
 	}
+	m.Update(time.Now().Add(maxBackoff), child)
+	if s := ui.next(t); s.Type != "state" || ui.pins != 0 {
+		t.Errorf("после перезапуска окон значок выводят снова: %+v, %d", s, ui.pins)
+	}
 
+	// Контроль сняли: окна остаются, но показывают уже сводку.
 	k.SetRules([]protocol.UserRules{}, time.Now())
 	m.Update(time.Now(), child)
-	if ui.SetReadDeadline(time.Now().Add(5 * time.Second)); ui.in.Scan() {
-		t.Error("окна остались после снятия контроля")
+	if s := ui.next(t); !s.Parent || len(s.Users) != 0 || s.State != "" {
+		t.Errorf("после снятия контроля: %+v", s)
 	}
 }
 
@@ -164,8 +212,9 @@ func TestWarnOnce(t *testing.T) {
 	m := New(k, slog.New(slog.DiscardHandler), launch)
 	child := []session.Session{{ID: 1, SID: petya, Name: "Петя"}}
 	m.Update(time.Now(), child)
-	ui := <-opened
+	ui := <-opened[1]
 	eventually(t, "запуск", m.ready)
+	ui.hello(t, false)
 	m.Update(time.Now(), child)
 	m.Update(time.Now(), child)
 	var got []string
@@ -183,7 +232,7 @@ func TestHungScreenIsClosed(t *testing.T) {
 	m := New(keeperFor(t, petya, closedNow()), slog.New(slog.DiscardHandler), launch)
 	child := []session.Session{{ID: 1, SID: petya, Name: "Петя"}}
 	m.Update(time.Now(), child)
-	<-opened // никто не читает
+	<-opened[1] // никто не читает
 	eventually(t, "запуск", m.ready)
 	for range 30 {
 		m.Update(time.Now(), child)
@@ -229,8 +278,9 @@ func TestAppLimitOnScreen(t *testing.T) {
 	m := New(k, slog.New(slog.DiscardHandler), launch)
 	child := []session.Session{{ID: 1, SID: petya, Name: "Петя"}}
 	m.Update(time.Now(), child)
-	ui := <-opened
+	ui := <-opened[1]
 	eventually(t, "запуск", m.ready)
+	ui.hello(t, false)
 
 	// Запрещённая программа закрывается сразу, не дожидаясь следующей секунды.
 	ui.say(t, request{Type: "idle", App: game, Name: "Game"})

@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/goosecrew/zontik/internal/protocol"
+	"github.com/goosecrew/zontik/internal/rules"
+	"github.com/goosecrew/zontik/internal/version"
 )
 
 //go:embed templates static
@@ -44,8 +46,10 @@ func New(store *Store, releases Releases, baseURL string) (*Server, error) {
 		return nil, errors.New("адрес панели должен начинаться с http:// или https://")
 	}
 	s := &Server{store: store, releases: releases, baseURL: strings.TrimRight(baseURL, "/"), secure: u.Scheme == "https", pages: map[string]*template.Template{}}
-	funcs := template.FuncMap{"ago": s.ago, "online": s.online, "date": func(t int64) string { return time.Unix(t, 0).Format("02.01.2006 15:04:05") }, "status": s.status, "span": span}
-	for _, p := range []string{"login", "index", "device", "journal"} {
+	funcs := template.FuncMap{"ago": s.ago, "online": s.online, "date": func(t int64) string { return time.Unix(t, 0).Format("02.01.2006 15:04:05") }, "status": s.status, "span": span,
+		"voucherText": s.voucherText, "voucherLive": s.voucherLive, "powerSince": s.powerSince, "powerToday": s.powerToday, "offlineSince": s.offlineSince,
+		"oldAgent": func(d Device) bool { return d.Version != "" && version.Newer(voucherAgent, d.Version) }}
+	for _, p := range []string{"login", "index", "device", "journal", "settings", "delete"} {
 		t, err := template.New("").Funcs(funcs).ParseFS(assets, "templates/layout.html", "templates/"+p+".html")
 		if err != nil {
 			return nil, err
@@ -70,11 +74,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /journal/events.csv", s.admin(s.eventsCSV))
 	mux.HandleFunc("GET /journal/time.csv", s.admin(s.timeCSV))
 	mux.HandleFunc("POST /journal/keep", s.admin(s.saveKeepDays))
+	mux.HandleFunc("GET /settings", s.admin(s.settings))
+	mux.HandleFunc("POST /settings/password", s.admin(s.changePassword))
+	mux.HandleFunc("POST /settings/show", s.admin(s.showSecret))
 	mux.HandleFunc("POST /devices", s.admin(s.addDevice))
 	mux.HandleFunc("POST /code", s.admin(s.setChildCode))
 	mux.HandleFunc("GET /devices/{id}", s.admin(s.devicePage))
 	mux.HandleFunc("POST /devices/{id}/message", s.admin(s.sendMessage))
+	mux.HandleFunc("GET /devices/{id}/delete", s.admin(s.deletePage))
 	mux.HandleFunc("POST /devices/{id}/delete", s.admin(s.deleteDevice))
+	mux.HandleFunc("POST /devices/{id}/users/{sid}/vouchers", s.admin(s.newVoucher))
+	mux.HandleFunc("POST /devices/{id}/users/{sid}/vouchers/cancel", s.admin(s.cancelVoucher))
 	mux.HandleFunc("POST /devices/{id}/users/{sid}/settings", s.admin(s.saveSettings))
 	mux.HandleFunc("POST /devices/{id}/users/{sid}/extend", s.admin(s.extend))
 	mux.HandleFunc("POST /devices/{id}/users/{sid}/lock", s.admin(s.lock))
@@ -163,6 +173,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.failures = 0
+	s.store.RememberPassword(password)
 	token, err := s.store.NewSession()
 	if err != nil {
 		s.fail(w, err)
@@ -228,7 +239,7 @@ func (s *Server) addDevice(w http.ResponseWriter, r *http.Request) {
 func (s *Server) setChildCode(w http.ResponseWriter, r *http.Request) {
 	code := r.FormValue("code")
 	if len([]rune(code)) < minPassword || len(code) > 64 { // bcrypt принимает не больше 72 байт
-		http.Error(w, "код должен быть не короче 6 символов и не длиннее 64 байт", http.StatusBadRequest)
+		s.settingsWith(w, http.StatusBadRequest, settingsData{Where: "code", Error: "Код должен быть не короче 6 символов и не длиннее 64 байт."})
 		return
 	}
 	if err := s.store.SetChildCode(code); err != nil {
@@ -236,7 +247,7 @@ func (s *Server) setChildCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.event("веб", "", "Родительский код изменён")
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	s.settingsWith(w, http.StatusOK, settingsData{Where: "code", Done: "Код сохранён. Компьютеры узнают о нём примерно за 10 секунд."})
 }
 
 func (s *Server) findDevice(w http.ResponseWriter, r *http.Request) (Device, bool) {
@@ -269,6 +280,9 @@ func (s *Server) devicePage(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = s.fillLocks(d.ID, users)
 	}
+	if err == nil {
+		err = s.fillVouchers(d.ID, users)
+	}
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -298,6 +312,18 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/devices/"+d.ID, http.StatusSeeOther)
 }
 
+// deletePage переспрашивает, прежде чем удалить компьютер: это нельзя отменить.
+func (s *Server) deletePage(w http.ResponseWriter, r *http.Request) {
+	d, ok := s.findDevice(w, r)
+	if !ok {
+		return
+	}
+	s.render(w, http.StatusOK, "delete", struct {
+		Anonymous bool
+		Device    Device
+	}{false, d})
+}
+
 func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 	d, ok := s.findDevice(w, r)
 	if !ok {
@@ -315,6 +341,40 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) online(d Device) bool {
 	return s.store.now().Unix()-d.LastSeen < 4*pollSeconds
+}
+
+// voucherAgent: с этой версии агент понимает одноразовые коды.
+const voucherAgent = "0.2.0"
+
+// powerSince: с какого времени компьютер включён. Пусто, если неизвестно.
+func (s *Server) powerSince(d Device) string {
+	if d.PowerSince == 0 || !s.online(d) {
+		return ""
+	}
+	now := s.store.now()
+	return "с " + s.clock(d.PowerSince) + ", уже " + span(max(now.Unix()-d.PowerSince, 0))
+}
+
+// powerToday: сколько компьютер проработал сегодня. Пусто, если агент об этом
+// ещё не сообщал.
+func (s *Server) powerToday(d Device) string {
+	now := s.store.now()
+	switch {
+	case d.PowerDay == "":
+		return ""
+	case s.online(d), d.PowerDay == now.Format(time.DateOnly), d.PowerDay == rules.DayKey(now, defaultReset):
+		return span(d.PowerToday)
+	}
+	return "сегодня не включался"
+}
+
+// offlineSince: с какого времени компьютера не слышно. Пусто, если он на связи
+// или ещё ни разу не выходил на неё.
+func (s *Server) offlineSince(d Device) string {
+	if d.LastSeen == 0 || s.online(d) {
+		return ""
+	}
+	return s.clock(d.LastSeen)
 }
 
 func (s *Server) ago(t int64) string {

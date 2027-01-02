@@ -12,6 +12,7 @@ class AppItem
 {
     public string Path = "", Name = "", Kind = "";
     public bool Limit; // есть дневной лимит, к нему можно прибавить
+    public int Remaining = -1; // секунды, -1: без ограничений
     public override string ToString() { return Name; }
 }
 
@@ -140,7 +141,7 @@ class AppForm : Form
         TopMost = !offscreen;
         AutoSize = true;
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        Icon = Theme.TrayIcon(Theme.Accent, 32);
+        Icon = Theme.TrayIcon(Theme.Accent, 32, "");
         StartPosition = offscreen ? FormStartPosition.Manual : FormStartPosition.CenterScreen;
         if (offscreen) Location = new Point(-32000, -32000);
 

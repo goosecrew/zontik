@@ -199,7 +199,7 @@ func TestAccessControl(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
 	f.publish("0.1.0")
-	for _, path := range []string{"/", "/journal", "/journal/events.csv", "/journal/time.csv", "/devices/x"} {
+	for _, path := range []string{"/", "/journal", "/journal/events.csv", "/journal/time.csv", "/devices/x", "/devices/x/delete", "/settings"} {
 		if _, page := f.get(path); !strings.Contains(page, `action="/login"`) {
 			t.Errorf("%s открыт без входа", path)
 		}

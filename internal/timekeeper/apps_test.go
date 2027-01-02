@@ -107,10 +107,10 @@ func TestAppCode(t *testing.T) {
 	f.setApps(0, rules.App{Path: game, Name: "Игра", Banned: true})
 	h, _ := bcrypt.GenerateFromPassword([]byte("246810"), bcrypt.MinCost)
 	f.SetCode(string(h), f.now)
-	if f.UnlockWithCode(petya, "000000", game, rules.Grant{Minutes: 30}, f.now) == nil {
+	if f.unlock(petya, "000000", game, rules.Grant{Minutes: 30}, f.now) == nil {
 		t.Error("неверный код подошёл")
 	}
-	if err := f.UnlockWithCode(petya, "246810", game, rules.Grant{Until: "13:30"}, f.now); err != nil {
+	if err := f.unlock(petya, "246810", game, rules.Grant{Until: "13:30"}, f.now); err != nil {
 		t.Fatal(err)
 	}
 	if a := f.app(game); a.State != rules.Extended || a.RemainingSeconds != 90*60 {
@@ -119,7 +119,7 @@ func TestAppCode(t *testing.T) {
 	if e := f.Events(); e[len(e)-1].Text != ": Игра, разрешено до 13:30 по коду на компьютере" {
 		t.Errorf("журнал: %q", e[len(e)-1].Text)
 	}
-	if f.UnlockWithCode(petya, "246810", "", rules.Grant{Until: "13:30"}, f.now) == nil {
+	if f.unlock(petya, "246810", "", rules.Grant{Until: "13:30"}, f.now) == nil {
 		t.Error("компьютер продлили до часа")
 	}
 }
